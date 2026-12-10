@@ -43,10 +43,10 @@ the descriptor file; never substitute bare CLI calls.
    `.attempts`, `.id`, `.status`. Read `<path>/manifest.json` alongside only for the `.repo`
    field used by Phase 3 tracker lookup.
 
-4. **Deduplicate by `(repo_slug, id)`:** If multiple `index.jsonl` entries exist for the same
-   `.id` (retried tasks), retain the record with the highest `task.json .attempts`, breaking ties
-   by latest index `.archived_at`. The deduplicated cost comes from this single retained record;
-   the earlier-attempt record's cost is not counted separately.
+4. **Deduplicate by `(repo_slug, id)`:** Set `.id` and `.attempts` on each surviving index object
+   from its `task.json`. Pipe the objects to `jq -sr --arg mode archive-paths -f "${CLAUDE_PLUGIN_ROOT}/lib/retro-failures.jq"`.
+   Use the returned archive paths only: highest attempt wins, then latest `archived_at`.
+   Attribute cost to that retained record only.
 
 5. **Filter to `done` or `failed` status only.** Exclude `refused` and `cancelled` before
    Phases 2–4. The surviving `<path>/task.json` files, one per deduplicated task, replace
@@ -168,6 +168,10 @@ Generated / merged: <total finished> / <merged count (archive: verified; live: p
 In live mode, if the tracker is `local` or unreachable, print `n/a` for the merge denominator and the
 review-loop count, and add one line:
 `merge ratio and review-loop count unavailable — tracker is local or unreachable`. (UC-4)
+
+Add `Failed phases:` using `jq -sr --arg mode counts -f "${CLAUDE_PLUGIN_ROOT}/lib/retro-failures.jq"`
+with the already-selected `task.json` paths as separate arguments, stdin from `/dev/null`.
+Render its lines verbatim (or `Failed phases: none` if empty). Never reread logs or the other input mode.
 
 Report is ≤ 60 lines total across Phases 2–4.
 
