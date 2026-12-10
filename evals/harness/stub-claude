@@ -21,6 +21,7 @@
 #   mdonly    implement commits only a .md file (for testing structure check with non-code changes)
 #   branchswitch  implement runs `git checkout -b` and commits there, off the task branch
 #   detach-qa     qa detaches HEAD before committing its report
+#   budget-stop / runtime-error / ambiguous-stop  emit structured or generic phase failures
 #
 # AISDLC_STUB_READINESS: when set and the prompt is NOT a phase command (does not start with /),
 #   the stub returns the variable's value as the model result text verbatim (readiness JSON).
@@ -74,6 +75,17 @@ commit() {
 }
 
 case "${AISDLC_STUB:-ok}" in
+    budget-stop|runtime-error)
+        subtype=error_max_budget_usd
+        [ "${AISDLC_STUB:-ok}" = budget-stop ] || subtype=error_during_execution
+        jq -nc --arg subtype "$subtype" \
+            '{type:"result", subtype:$subtype, is_error:true, num_turns:0, total_cost_usd:0}'
+        exit 1
+        ;;
+    ambiguous-stop)
+        result true 1 "Model text claims error_max_budget_usd" 0
+        exit 1
+        ;;
     noop)
         result false 0 "Unknown command: ${prompt%% *}" 0
         exit 0

@@ -678,6 +678,10 @@ grep -qF '`specs/SBX-1/qa-report.md`' "${D}scope-report.md" 2>/dev/null \
 [ "$(task_field "$R" .scope_verdict)" = "GAPS" ] \
     && ok "scope GAPS: scope_verdict in task.json" \
     || bad "scope_verdict GAPS" "$(task_field "$R" .scope_verdict)"
+jq -e 'any(.phase_log[]; .name == "scope-check" and .verdict == "GAPS"
+        and .attempt == 1 and (has("failure_reason") and .failure_reason == null))' "$D/task.json" >/dev/null \
+    && ok "GH-100 UC-4: nonterminal scope warning has no failure reason" \
+    || bad "GH-100 UC-4 scope warning" "$(task_field "$R" .phase_log)"
 
 # --------------------------------------------------------------------------- #
 printf '\nscope-check: own spec-dir artefacts are excluded from diff → PASS (regression)\n'
@@ -717,6 +721,10 @@ grep -q 'Verdict: BLOCKED' "${D}scope-report.md" 2>/dev/null \
 [ ! -f "${D}ship.log" ] \
     && ok "scope BLOCKED: ship phase never ran" \
     || bad "scope BLOCKED chain" "ship.log exists — pipeline was not stopped"
+jq -e '.phase_log[-1] | .name == "scope-check" and .verdict == "BLOCKED"
+        and .attempt == 1 and .failure_reason == "quality_gate"' "$D/task.json" >/dev/null \
+    && ok "GH-100 UC-4: terminal scope verdict records a quality gate" \
+    || bad "GH-100 UC-4 scope stop" "$(task_field "$R" .phase_log)"
 grep -qF '**out of bounds**' "${D}scope-report.md" 2>/dev/null \
     && ok "scope BLOCKED: out-of-bounds file listed in report" \
     || bad "scope BLOCKED report" "no **out of bounds** entry found"
@@ -1390,6 +1398,10 @@ SLOPGUARD_PLUGIN_DIR="$WORK/absent-guard" "$AISDLC" run --repo "$R" --once >/dev
 D="$(ls -d "$R"/.aisdlc/tasks/*/ | head -1)"
 ! grep -q 'stub-claude args:' "$D/implement.log" && ok "Claude model does not run without the guard" \
     || bad "missing Claude guard" "Claude started without a valid guard"
+jq -e '[.phase_log[] | [.name,.verdict,.attempt,.failure_reason]] == [["implement","FAIL",1,"missing_tool"]]' \
+    "$D/task.json" >/dev/null \
+    && ok "GH-100 UC-2: unavailable guard records missing_tool and executes no later phase" \
+    || bad "GH-100 UC-2 missing guard" "$(task_field "$R" .phase_log)"
 
 R="$WORK/omp-missing-guard"
 TRACE="$WORK/omp-missing-guard.trace"
@@ -2987,6 +2999,11 @@ jq -e '.phases | map(select(.name == "verify")) | all(.session_id == null and .s
     "$_ARC34_DIR/manifest.json" >/dev/null 2>&1 \
     && ok "UC-34: verify session_id null, started/ended non-null" \
     || bad "UC-34 verify-fields" "$(jq -c '[.phases[] | select(.name=="verify")]' "$_ARC34_DIR/manifest.json" 2>/dev/null)"
+jq -e --slurpfile task "$_ARC34_DIR/task.json" '
+    .phases == $task[0].phase_log and (.phases[-1] | .name == "verify" and .attempt == 1
+        and .verdict == "FAIL" and .failure_reason == "quality_gate")' "$_ARC34_DIR/manifest.json" >/dev/null \
+    && ok "GH-100 UC-4: verify failure reason survives in archived task and manifest" \
+    || bad "GH-100 UC-4 archived verify stop" "$(jq -c '.phases' "$_ARC34_DIR/manifest.json" 2>/dev/null)"
 unset _ARC34_ID _ARC34_DIR R
 
 # --------------------------------------------------------------------------- #
@@ -3137,6 +3154,76 @@ printf '%s' "$_conc_out" | grep -q 'already active' \
     && ok "GH-38: second concurrent run refused, first run's caps preserved" \
     || bad "GH-38 concurrent" "rc=$_conc_rc out=$_conc_out"
 unset R _conc_bin _conc_pid _conc_out _conc_rc
+
+printf '\nGH-100: terminal phase diagnostics on real queue paths\n'
+phase_reason_case() {
+    local label="$1" runtime="$2" billing="$3" stub="$4" reason="$5"
+    local repo="$WORK/gh100-$runtime-$billing-$stub"
+    fresh_repo "$repo"
+    "$AISDLC" add SBX-1 --repo "$repo" --runtime "$runtime" --billing "$billing" --no-pr >/dev/null 2>&1
+    AISDLC_ARCHIVE=off AISDLC_STUB="$stub" "$AISDLC" run --repo "$repo" --once >/dev/null 2>&1
+    jq -e --arg reason "$reason" '.status == "failed" and .attempts == 1
+        and ([.phase_log[] | [.name,.verdict,.attempt,.failure_reason]] == [["implement","FAIL",1,$reason]])' \
+        "$repo"/.aisdlc/tasks/*/task.json >/dev/null \
+        && ok "$label" || bad "$label" "$(task_field "$repo" .phase_log)"
+}
+phase_reason_case "GH-100 UC-1: structured Claude API budget stop" claude api budget-stop limit_exhausted
+phase_reason_case "GH-100 UC-1: no enforced spend cap on subscription" claude subscription budget-stop unknown
+phase_reason_case "GH-100 UC-1: OMP error is not an enforced spend cap" omp api budget-stop runtime_error
+phase_reason_case "GH-100 UC-3: Claude execution-error subtype" claude api runtime-error runtime_error
+phase_reason_case "GH-100 UC-3: structured OMP error stop" omp api runtime-error runtime_error
+phase_reason_case "GH-100 UC-3: text resembling a subtype does not classify the failure" claude api ambiguous-stop unknown
+
+printf '\nGH-100: live and archive failure breakdown\n'
+retro_query="$REPO_ROOT/plugins/sdlc/lib/retro-failures.jq"
+retry_repo="$WORK/gh100-claude-api-budget-stop"
+retry_id="$(task_field "$retry_repo" .id)"
+"$AISDLC" retry "$retry_id" --repo "$retry_repo" >/dev/null 2>&1
+AISDLC_ARCHIVE=off AISDLC_STUB=runtime-error "$AISDLC" run --repo "$retry_repo" --once >/dev/null 2>&1
+retry_task="$retry_repo/.aisdlc/tasks/$retry_id/task.json"
+jq -e '.status == "failed" and .attempts == 2 and
+    ([.phase_log[] | [.attempt,.failure_reason]] == [[1,"limit_exhausted"],[2,"runtime_error"]])' "$retry_task" >/dev/null \
+    && [ "$(jq -sr --arg mode counts -f "$retro_query" "$retry_task")" = 'implement: runtime_error=1' ] \
+    && ok "GH-100 UC-6: retry preserves history but reports only the current failure" \
+    || bad "GH-100 UC-6 retry" "$(task_field "$retry_repo" .phase_log)"
+retro_dir="$WORK/gh100-retro"
+mkdir -p "$retro_dir"/{legacy,invalid,retry,done,gate}
+cat > "$retro_dir/legacy/task.json" <<'JSON'
+{"status":"failed","attempts":1,"phase_log":[{"name":"qa","verdict":"FAIL"}]}
+JSON
+cat > "$retro_dir/invalid/task.json" <<'JSON'
+{"status":"failed","attempts":1,"phase_log":[{"name":"qa","verdict":"FAIL","attempt":1,"failure_reason":"not-a-trusted-category"}]}
+JSON
+cat > "$retro_dir/retry/task.json" <<'JSON'
+{"status":"failed","attempts":2,"phase_log":[{"name":"implement","verdict":"FAIL","attempt":1,"failure_reason":"missing_tool"}]}
+JSON
+cat > "$retro_dir/done/task.json" <<'JSON'
+{"status":"done","attempts":2,"phase_log":[{"name":"implement","verdict":"FAIL","attempt":1,"failure_reason":"limit_exhausted"},{"name":"scope-check","verdict":"GAPS","attempt":2}]}
+JSON
+cat > "$retro_dir/gate/task.json" <<'JSON'
+{"status":"failed","attempts":1,"phase_log":[{"name":"verify","verdict":"FAIL","attempt":1,"failure_reason":"quality_gate"}]}
+JSON
+expected_breakdown=$'qa: unknown=2\nunknown: unknown=1\nverify: quality_gate=1'
+live_breakdown="$(jq -sr --arg mode counts -f "$retro_query" "$retro_dir"/*/task.json)"
+[ "$live_breakdown" = "$expected_breakdown" ] \
+    && ok "GH-100 UC-5: live counts include one bucket per failed task and no done tasks" \
+    || bad "GH-100 UC-5 live" "$live_breakdown"
+jq -nc --arg dir "$retro_dir" '
+    ({id:"retry", attempts:1, archived_at:"2026-03-01", path:($dir + "/old-attempt")},
+     {id:"retry", attempts:2, archived_at:"2026-01-01", path:($dir + "/old-attempt-two")},
+     {id:"retry", attempts:2, archived_at:"2026-02-01", path:($dir + "/retry")},
+     (["legacy","invalid","done","gate"][] as $id | {id:$id, attempts:1, archived_at:"2026-01-01", path:($dir + "/" + $id)}))
+    + {repo_slug:"repo-a"}
+' > "$retro_dir/index.jsonl"
+archive_paths="$(jq -sr --arg mode archive-paths -f "$retro_query" "$retro_dir/index.jsonl")"
+grep -Fxq "$retro_dir/retry" <<<"$archive_paths" && ! grep -Fq '/old-attempt' <<<"$archive_paths" \
+    && ok "GH-100 UC-6: highest attempt wins, with latest date as the tie-breaker" \
+    || bad "GH-100 UC-6 archive candidates" "$archive_paths"
+archive_breakdown="$(while IFS= read -r path; do cat "$path/task.json" || exit 1; done <<<"$archive_paths" \
+    | jq -sr --arg mode counts -f "$retro_query")"
+[ "$archive_breakdown" = "$expected_breakdown" ] \
+    && ok "GH-100 UC-5 UC-6: archived counts match live counts without attributing old-attempt failures" \
+    || bad "GH-100 archive breakdown" "$archive_breakdown"
 
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ] || exit 1

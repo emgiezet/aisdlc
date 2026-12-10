@@ -1211,6 +1211,7 @@ run_claude_phase() {
     return $rc
 }
 
+# The caller's _ph_reason is diagnostic only; run_phase's exit status still drives the queue.
 run_phase() {
     local repo="$1" id="$2" phase="$3" wt="$4" ticket="$5"
     local dir; dir="$(task_dir "$repo" "$id")"
@@ -1232,6 +1233,7 @@ run_phase() {
     if ! guard_root="$(guard_plugin_dir)"; then
         printf '[%s] %s FAILED — Slop Guard plugin unavailable; set SLOPGUARD_PLUGIN_DIR to its plugin root\n' \
             "$(ts)" "$phase" >> "$log"
+        _ph_reason=missing_tool
         return 1
     fi
     SLOPGUARD_PLUGIN_DIR="$guard_root"
@@ -1292,13 +1294,22 @@ run_phase() {
     # A phase that took no turns did nothing — an unregistered command, a rejected prompt, or
     # an immediate budget stop. The CLI reports that as success, so check it explicitly: a
     # silent no-op that reads as "done" is the worst possible outcome for an unattended queue.
-    if [ "${turns:-0}" -eq 0 ]; then
-        printf '[%s] %s FAILED — the model never ran (0 turns): %s\n' \
-            "$(ts)" "$phase" "$(jq -r '.result // "no result"' "$out" 2>/dev/null)" >> "$log"
-        return 1
-    fi
-    if [ "$rc" -ne 0 ] || [ "$is_error" = "true" ]; then
-        printf '[%s] %s FAILED (exit %s, is_error %s)\n' "$(ts)" "$phase" "$rc" "$is_error" >> "$log"
+    if [ "${turns:-0}" -eq 0 ] || [ "$rc" -ne 0 ] || [ "$is_error" = "true" ]; then
+        _ph_reason="$(jq -rs --arg runtime "$runtime" --arg billing "$billing" '
+            last | if .type != "result" then "unknown"
+            elif $runtime == "claude" and $billing == "api" and .subtype == "error_max_budget_usd"
+            then "limit_exhausted"
+            elif ($runtime == "claude" and .subtype == "error_during_execution")
+              or ($runtime == "omp" and .stop_reason == "error")
+            then "runtime_error"
+            else "unknown" end
+        ' "$out" 2>/dev/null)" || _ph_reason=unknown
+        if [ "${turns:-0}" -eq 0 ]; then
+            printf '[%s] %s FAILED — the model never ran (0 turns): %s\n' \
+                "$(ts)" "$phase" "$(jq -r '.result // "no result"' "$out" 2>/dev/null)" >> "$log"
+        else
+            printf '[%s] %s FAILED (exit %s, is_error %s)\n' "$(ts)" "$phase" "$rc" "$is_error" >> "$log"
+        fi
         return 1
     fi
 
@@ -1308,6 +1319,7 @@ run_phase() {
         review_result="$(jq -r '.result // empty' "$out" 2>/dev/null || true)"
         if printf '%s' "$review_result" | grep -q 'Verdict: CHANGES_REQUESTED'; then
             printf '[%s] review FAILED — Verdict: CHANGES_REQUESTED (blockers remain)\n' "$(ts)" >> "$log"
+            grep -Fxq 'Verdict: CHANGES_REQUESTED' <<<"$review_result" && _ph_reason=quality_gate
             return 1
         fi
     fi
@@ -2742,7 +2754,7 @@ execute_task() {
         say "  → $id: $phase"
 
         # GH-43-f: capture phase_log timing and session provenance.
-        local _ph_started _ph_ended _ph_verdict _ph_sid _ph_sc_before
+        local _ph_started _ph_ended _ph_verdict _ph_sid _ph_sc_before _ph_reason=unknown
         _ph_started="$(ts)"
         _ph_sid=""
 
@@ -2750,8 +2762,9 @@ execute_task() {
         _ph_log() {
             task_set "$repo" "$id" \
                 --arg ph "$1" --arg v "$2" --arg sid "$3" \
-                --arg s "$4" --arg e "$5" \
-                '.phase_log += [{name:$ph,verdict:$v,
+                --arg s "$4" --arg e "$5" --arg reason "$_ph_reason" \
+                '.phase_log += [{name:$ph,verdict:$v,attempt:.attempts,
+                  failure_reason:(if ($v | IN("FAIL","BLOCKED")) then $reason else null end),
                   session_id:(if $sid=="" then null else $sid end),
                   started:$s,ended:$e}]' 2>/dev/null || true
         }
@@ -2773,6 +2786,7 @@ execute_task() {
                     _ph_ended="$(ts)"
                     _ph_verdict="$(task_get "$repo" .scope_verdict "$id" 2>/dev/null)"
                     _ph_verdict="${_ph_verdict:-FAIL}"
+                    [ "$_ph_verdict" != "BLOCKED" ] || _ph_reason=quality_gate
                     _ph_log "$phase" "$_ph_verdict" "" "$_ph_started" "$_ph_ended"
                     break
                 }
@@ -2785,6 +2799,7 @@ execute_task() {
                 _ph_ended="$(ts)"
                 _ph_verdict="$(task_get "$repo" .verify_verdict "$id" 2>/dev/null)"
                 _ph_verdict="${_ph_verdict:-FAIL}"
+                _ph_reason=quality_gate
                 _ph_log "$phase" "$_ph_verdict" "" "$_ph_started" "$_ph_ended"
                 break
             fi
