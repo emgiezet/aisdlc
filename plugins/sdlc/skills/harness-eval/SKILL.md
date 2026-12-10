@@ -31,10 +31,17 @@ approved spec → `aisdlc add` + `run --once` → assertions scored against the 
 `--keep` leaves the sandbox in place so you can read what the agent actually did.
 
 Every cell is appended to `evals/harness/results.jsonl` (committed, append-only) with the
-`harness` digest of the instruction tree and the `inputs` digest of the scenario. The `DELTA`
-column compares each cell with the last result for the same scenario, model and inputs on a
-*different* harness: `FAIL→PASS improved`, `PASS→FAIL REGRESSED`, `same harness` for a rerun,
-`new` when the scenario changed. A run with a missing or duplicated cell reports nothing.
+`harness` digest of the instruction tree and the `inputs` digest of the scenario. The comparison
+uses the last gradeable result on a **different** harness with the same scenario, model, input
+digest and recorded runtime. `DELTA` shows the verdict change (`FAIL→PASS improved`,
+`PASS→FAIL REGRESSED`), `same harness` when only reruns match, `new` when no comparable result
+exists, or `—` when the current cell is ungradeable. A run with a missing or duplicated cell
+reports nothing.
+
+`Δ SECS` and `Δ COST` are signed current-minus-baseline differences. A cheaper or faster failure
+is still a regression. Unknown spend displays as `n/a`, not `$0`; historical zeros without
+recorded cost provenance are also unknown. Read the total with its known-cost count: `2/3` means
+the sum covers only two results, not the whole run.
 
 Acceptance bar for a harness change, counted over **graded** cells (the scorer reached a branch):
 **Sonnet passes every scenario, Haiku passes all but one.** An ungradeable cell (`ERROR`, `—`
