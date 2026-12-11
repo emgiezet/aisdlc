@@ -3,6 +3,9 @@
 All notable changes to Slop Guard will be documented in this file.
 
 ## Unreleased
+- **Patch Slop Guard's bundled ESLint dependencies.** Keep ESLint on 9.39.5,
+  update typescript-eslint to 8.74.0, and lock cross-spawn 7.1.1 and minimatch
+  11.0.10 to address the Windows injection and glob-handling advisories.
 - **Upgrade compatible ESLint plugin majors** (2026-11-06)
   - `tools/node/{package.json,package-lock.json}`: eslint-plugin-react-hooks 7.1.1,
     eslint-plugin-security 4.2.1 and eslint-plugin-n 18.5.0; lock regenerated with
