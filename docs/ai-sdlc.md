@@ -152,6 +152,32 @@ the PR body, so a reviewer knows in one second whether this branch deserves the 
 `GAPS` must mean gaps. The moment `PASS` sometimes means "nearly", reviewers go back to reading
 every diff and the pipeline's value collapses.
 
+### Review and QA materials
+
+Install the SDLC plugin outside the worktree being reviewed. No `skills/` directory or `Skill`
+tool is required in the consumer project. The command passes absolute paths, not copies of
+the rules. Both normal and adversarial reviewers read the installed `code-review` checklist,
+severity scale and verdict rule. A specs-only diff uses the five spec lenses directly, without
+a code reviewer. Only HTTP routes and REST/OpenAPI changes need `rest-api-design`; GraphQL
+schemas and resolvers need `graphql-api-design`. A mixed change uses both.
+
+Review and QA use the verification table in `.claude/sdlc.md`. For missing or stale rows they
+follow the installed `dense-testing/references/ci-matrix.md` discovery guide. To diagnose a
+consumer installation, run these from the target worktree with `root` set to the absolute
+directory of the active SDLC plugin:
+
+```bash
+"$root/bin/review-materials" spec
+"$root/bin/review-materials" code profile             # ordinary code
+"$root/bin/review-materials" code discover rest graphql
+"$root/bin/review-materials" qa discover
+```
+
+The output names the files to read; it is not proof that checks passed. If a required file
+cannot be read, review stops with `NEEDS HUMAN` rather than approving, and a missing QA
+matrix is a blocking `GAPS`. Check the reported path and repair or reinstall the plugin.
+Do not add replacement rules to the PR.
+
 ### Cheap models are the target
 
 If the pipeline only works on the most expensive model, the harness is carrying none of the weight.

@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+# Resolve trusted reading paths before dispatch. Never search a PR for plugin files.
+set -uo pipefail
+
+fail() { printf 'review-materials: %s\n' "$1" >&2; exit 1; }
+usage() { fail 'expected spec | qa profile|discover | code profile|discover [rest] [graphql]'; }
+root=$(cd -P "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P) || fail 'cannot locate installed plugin'
+project=$(git rev-parse --show-toplevel) || fail 'run in the target worktree'
+case "$root/" in "$project/"*) fail 'use an installed plugin outside the reviewed worktree' ;; esac
+
+require_file() {
+    local file=$1 dir
+    dir=$(cd -P "${file%/*}" 2>/dev/null && pwd -P) && [ "$dir" = "${file%/*}" ] &&
+        [ ! -L "$file" ] && [ -f "$file" ] && [ -s "$file" ] && [ -r "$file" ] ||
+        fail "missing, empty, redirected or unreadable: $file"
+}
+
+review='' rest='' graphql='' matrix=''
+case ${1:-} in
+    spec|code) review="$root/skills/code-review/SKILL.md"; require_file "$review" ;;
+    qa) ;;
+    *) usage ;;
+esac
+if [ "$1" = spec ]; then
+    [ "$#" -eq 1 ] || usage
+else
+    case ${2:-} in
+        profile) matrix="$project/.claude/sdlc.md" ;;
+        discover) matrix="$root/skills/dense-testing/references/ci-matrix.md" ;;
+        *) usage ;;
+    esac
+    require_file "$matrix"
+    if [ "$1" = qa ] && [ "$#" -ne 2 ]; then usage; fi
+    shift 2
+    for surface in "$@"; do
+        case $surface in
+            rest) rest="$root/skills/rest-api-design/SKILL.md"; require_file "$rest" ;;
+            graphql) graphql="$root/skills/graphql-api-design/SKILL.md"; require_file "$graphql" ;;
+            *) usage ;;
+        esac
+    done
+fi
+jq -cn --arg review "$review" --arg matrix "$matrix" --arg rest "$rest" --arg graphql "$graphql" \
+    '{review:$review, matrix:$matrix, rest:$rest, graphql:$graphql} | with_entries(select(.value != ""))'
