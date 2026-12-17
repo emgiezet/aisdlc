@@ -470,10 +470,40 @@ Not a temporary list — these are the parts where being accountable is the job:
 - Deciding a test that contradicts the spec means the test is wrong, or the spec is.
 - Hard-to-reverse calls: schema shape, contract breaks, IAM, anything touching money or PII.
 - Applying infrastructure. Agents produce the plan; a person runs the apply.
-- Merging. `/sdlc:merge` checks the gates and squash-merges, but only when a person runs it; the
-  queue never does. A `merge-ready` label is a recommendation, not a decision.
+- Merging. Automated `APPROVED` is a comment and `merge-ready` is a recommendation.
+  Only signed operator consent permits approval and squash. The queue never merges.
 - Evidence. Nothing a synthetic panel says, and nothing tagged `[ASSUMPTION]`, counts as evidence
   in a brief; only a person can gather what does.
+
+### Signed merge consent
+
+Run `/sdlc:update` on existing projects. Replace the legacy `review-pr` and `merge-pr`
+operations together with `check-merge`. Do not use the old commands to finish a refused merge.
+
+On the execution host, an administrator installs the **public** key in the OpenSSH
+allowed-signers file `/etc/aisdlc/merge_signers`, with a line like
+`operator namespaces="aisdlc-merge" ssh-ed25519 <public-key-base64>`. Protect that file,
+the installed helper and its executable search path from the agent. Keep the private key
+on a separate operator device, not in an agent-accessible SSH agent. If you cannot establish
+that boundary, leave signing unconfigured and use the host's manual review and merge UI.
+
+1. Mark the PR ready for review. From the project root, run the installed helper:
+   `"$CLAUDE_PLUGIN_ROOT/bin/merge-gate" github 42 merge --dry-run`. Use `local` for the
+   file tracker (Git with `merge-tree --write-tree`, clean base checked out for the squash).
+   For `/sdlc:autopilot 42 --allow-merge`, use `autopilot --allow-merge` instead of `merge`.
+   The four gates must pass. Save the single JSON line, including its final newline, as `request`.
+2. **Outside the agent**, independently check the repository URL (absolute checkout path for
+   local), PR, target branch, full head SHA, entry and `approve+squash` action against the PR.
+   Only then run `ssh-keygen -Y sign -f /path/to/operator-key -n aisdlc-merge request`.
+3. Place `request.sig` at `.aisdlc/merge/42.sig` in the project (create the directory first).
+   Run `/sdlc:merge 42` or the matching flagged autopilot command. Both check the gates and
+   signature again before squash. A changed head requires a fresh signature. A failed squash
+   can leave an approval; inspect it before retrying. GitHub self-review posts a comment instead.
+
+A signature authorizes retries for that exact request while the signer is trusted. Remove the
+signature after use; remove the signer from the host file to revoke trust. This protects the
+shipped workflow, not other programs with their own write credentials. Keep branch protection on.
+`/sdlc:merge-buddy` reports readiness without reading signatures or changing the tracker.
 
 ## Host support
 

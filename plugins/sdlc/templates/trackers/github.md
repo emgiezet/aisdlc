@@ -79,11 +79,11 @@ same as **unlabel-issue**.
 ### assign-pr
 same as **assign-issue**.
 ### review-pr
-`me=$(gh api user --jq .login); pr_author=$(gh pr view {n} --json author --jq .author.login)`.
-Self-authored (`[ "$me" = "$pr_author" ]`): `{ printf '🤖 Review (self-authored PR) — Verdict: %s\n' "$([ '{verdict}' = approve ] && echo APPROVED || echo CHANGES_REQUESTED)"; cat {body-file}; } | gh pr comment {n} --body-file -`; labels applied separately by the caller.
-Otherwise: `gh pr review {n} --{verdict} --body-file {body-file}` where `{verdict}` is `approve` or `request-changes`.
+`request-changes` only. Self-authored → **comment-pr**; otherwise `gh pr review {n} --request-changes --body-file {body-file}`. Never approve separately.
+### check-merge
+`"${CLAUDE_PLUGIN_ROOT}/bin/merge-gate" github {n} {entry} --dry-run` — read-only; returns a signing request or first refusal.
 ### merge-pr
-`gh pr merge {n} --squash --delete-branch`
+`"${CLAUDE_PLUGIN_ROOT}/bin/merge-gate" github {n} {entry}` — only `merge` or `autopilot --allow-merge`; verifies SSH consent before approval and squash. No fallback.
 ### get-pr-diff
 `gh pr diff {n}`
 ### get-pr-checks

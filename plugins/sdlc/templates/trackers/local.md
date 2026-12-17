@@ -86,9 +86,11 @@ see Prerequisites.
 ### assign-pr
 `jq -c --argjson n {n} 'if .number==$n then .assignees=((.assignees//[])+["{user}"]|unique) else . end' $P > $P.tmp && mv $P.tmp $P`
 ### review-pr
-`jq -c --argjson n {n} --arg v '{verdict}' --arg u "${AISDLC_USER:-local-user}" --arg d "$now" 'if .number==$n then .reviews+=[{by:$u,verdict:$v,at:$d}]|.verdict=$v else . end' $P > $P.tmp && mv $P.tmp $P` then **comment-pr**.
+`request-changes` only: `jq -c --argjson n {n} --arg u "${AISDLC_USER:-local-user}" --arg d "$now" 'if .number==$n then .reviews+=[{by:$u,verdict:"request-changes",at:$d}]|.verdict="request-changes" else . end' $P > $P.tmp && mv $P.tmp $P` then **comment-pr**. Never approve separately.
+### check-merge
+`"${CLAUDE_PLUGIN_ROOT}/bin/merge-gate" local {n} {entry} --dry-run` — read-only; returns a signing request or first refusal.
 ### merge-pr
-`b=$(jq -r 'select(.number=={n}).branch' $P); git merge --squash "$b" && git commit -m "$(jq -r 'select(.number=={n}).title' $P) (#{n})"; mc=$(git rev-parse HEAD); jq -c --argjson n {n} --arg mc "$mc" 'if .number==$n then .state="merged"|.mergeCommit=$mc else . end' $P > $P.tmp && mv $P.tmp $P`
+`"${CLAUDE_PLUGIN_ROOT}/bin/merge-gate" local {n} {entry}` — only `merge` or `autopilot --allow-merge`; verifies SSH consent before approval and squash on the clean base. No fallback.
 ### get-pr-diff
 `br=$(jq -r 'select(.number=={n}).branch' $P); base=$(jq -r 'select(.number=={n}).baseRefName' $P); git diff "$base...$br"`
 ### get-pr-checks
