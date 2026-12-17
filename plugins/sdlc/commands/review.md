@@ -76,7 +76,8 @@ Remove in Phase 8 (finally): `git worktree remove --force /tmp/review-pr-{n}`.
 (Risks, Compatibility, Gaps, Improvements, Simplicity). Autofix in Phase 7 edits only the spec.
 No code checklist.
 
-Otherwise, **code review** — dispatch the `code-reviewer` agent:
+Otherwise, **code review** — start a fresh `code-reviewer` for each pass, also after autofix.
+Never resume or fork a review session. Keep results in the caller until both passes finish.
 
 ```
 Ticket: <id from PR title or body, or "unknown">
@@ -107,18 +108,19 @@ phase before ship). Import its findings as follows:
 - Any `## Structure` finding `hotspot over 25:` → `[blocker] structural erosion: <finding text>
   — split the function or run /sdlc:decompose`
 
-**Adversarial pass** — adversarial mode on a **code review** (not spec-only): dispatch a second
-`code-reviewer` with exactly this block, first line verbatim, without pass 1's findings or verdict:
+**Adversarial pass** — only for code in adversarial mode. Dispatch a fresh `code-reviewer`
+with this block, first line verbatim. No prior findings, verdict, notes or aggregate diff:
 
 ```
 Adversarial: true
 Ticket: <same as pass 1>
 PR: #{n}
 Phase-3 signals: <same as pass 1>
-Diff: <get-pr-diff output>
+Worktree: <absolute PR worktree path>
+Base: <resolved PR base commit SHA>
 ```
 
-The agent follows its `## Adversarial mode` and returns an independent findings list and `Verdict:`.
+The agent reads `git log -p <base>..HEAD` before `git diff <base>...HEAD` in that worktree.
 
 **Merge rule:**
 1. **Verdict:** `CHANGES_REQUESTED` wins over `APPROVED`; both `APPROVED` → `APPROVED`,
@@ -167,8 +169,8 @@ Fix in this order; push each category as a separate commit (never `--force`; nev
    - `infra`: record `⚠ NEEDS HUMAN: infra failure in <check>`; **unlabel-pr** `review`; **unlabel-pr** `merge-ready`; **unlabel-pr** `changes-requested`; **label-pr** `blocked`; stop.
    - Never skip, comment-out, or lower a threshold.
 
-After each push, re-dispatch Phase 5 (`code-reviewer`). When adversarial mode is active, re-dispatch
-repeats both passes; the merged verdict governs the autofix loop. On `APPROVED`: proceed to Phase 8.
+After each push repeat Phase 5 at the new head: fresh normal pass, then fresh adversarial
+pass if enabled. Only the new merged verdict governs the loop. On `APPROVED` go to Phase 8.
 
 Stop immediately on `⚠ NEEDS HUMAN`: **unlabel-pr** `review`; **unlabel-pr** `merge-ready`; **unlabel-pr** `changes-requested`; **label-pr** `blocked`; do not loop further.
 
@@ -213,8 +215,6 @@ The last two lines are C4 chain markers. Print them exactly, last, once.
 
 ## Not to be confused with
 
-- **`/sdlc:fix-pr`** — wraps this command and adds a CI stabilisation loop. Use `fix-pr`
-  when the PR is known to have red checks.
-- **`/sdlc:qa`** — verifies the code matches the spec. Both belong on agent-written PRs;
-  neither substitutes for the other.
+- **`/sdlc:fix-pr`** — wraps review with a CI stabilisation loop; use it for red checks.
+- **`/sdlc:qa`** — verifies the implementation against the spec; neither replaces the other.
 - **`/sdlc:merge`** — reads the `merge-ready` label this command sets.
