@@ -15,7 +15,8 @@ CONFIG_STRICT := $(if $(CI),--strict,)
 SCRIPTS := plugins/sdlc/hooks/run-hook.cmd plugins/sdlc/hooks/session-start \
            plugins/sdlc/hooks/guard plugins/sdlc/bin/aisdlc \
            evals/harness/run.sh evals/harness/run_test.sh evals/harness/selftest.sh \
-           evals/harness/stub-claude evals/harness/stub-gh
+           evals/harness/stub-claude evals/harness/stub-gh \
+           plugins/sdlc/bin/review-materials
 COMMANDS := init update slopguard-setup spec decompose mockup implement qa ship \
             review fix-pr review-prs autopilot continue merge merge-buddy followup close-fixed changelog \
             issue triage root-cause fix-issue \
@@ -184,6 +185,7 @@ validate: validate-slopguard ## Validate manifests, required files, and shell sc
 		(shellcheck -S warning plugins/sdlc/hooks/guard plugins/sdlc/hooks/session-start \
 		            plugins/sdlc/bin/aisdlc evals/harness/run.sh evals/harness/run_test.sh \
 		            evals/harness/selftest.sh evals/harness/stub-claude evals/harness/stub-gh \
+		            plugins/sdlc/bin/review-materials \
 		            && echo "  ✓ shellcheck clean") || \
 		echo "  – shellcheck not installed, skipped"
 	@evals/harness/run_test.sh

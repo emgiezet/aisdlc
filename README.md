@@ -213,6 +213,8 @@ deletion retired in `.claude/retired-tests` on the base passes), and ship does n
 - **QA and review run before a human does.** `auto-qa` re-derives the use cases from the spec
   *before* reading the code; `code-reviewer` reads the spec before the diff. `PASS`/`GAPS` is the
   first line of the PR; `APPROVED`/`CHANGES_REQUESTED` sets its label.
+  [Review and QA materials](docs/ai-sdlc.md#review-and-qa-materials) come from the installed
+  plugin, not a `skills/` copy in the PR. Missing required rules block approval.
 - **Merging stays human.** `/sdlc:merge` checks the gates and squash-merges, but only when a person
   runs it. The queue never merges.
 - **Cost is bounded and recorded.** A per-phase spend cap, the actual cost in each task's record,
