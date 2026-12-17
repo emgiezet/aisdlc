@@ -13,7 +13,7 @@ SANDBOX_DIR := $(or $(TMPDIR),/tmp)/aisdlc-sandbox
 # Pass --strict to validate-configs in CI (GitHub Actions sets CI=true automatically).
 CONFIG_STRICT := $(if $(CI),--strict,)
 SCRIPTS := plugins/sdlc/hooks/run-hook.cmd plugins/sdlc/hooks/session-start \
-           plugins/sdlc/hooks/guard plugins/sdlc/bin/aisdlc \
+           plugins/sdlc/hooks/guard plugins/sdlc/bin/aisdlc plugins/sdlc/bin/merge-gate \
            evals/harness/run.sh evals/harness/run_test.sh evals/harness/selftest.sh \
            evals/harness/stub-claude evals/harness/stub-gh
 COMMANDS := init update slopguard-setup spec decompose mockup implement qa ship \
@@ -182,7 +182,7 @@ validate: validate-slopguard ## Validate manifests, required files, and shell sc
 	done
 	@command -v shellcheck > /dev/null 2>&1 && \
 		(shellcheck -S warning plugins/sdlc/hooks/guard plugins/sdlc/hooks/session-start \
-		            plugins/sdlc/bin/aisdlc evals/harness/run.sh evals/harness/run_test.sh \
+		            plugins/sdlc/bin/aisdlc plugins/sdlc/bin/merge-gate evals/harness/run.sh evals/harness/run_test.sh \
 		            evals/harness/selftest.sh evals/harness/stub-claude evals/harness/stub-gh \
 		            && echo "  ✓ shellcheck clean") || \
 		echo "  – shellcheck not installed, skipped"

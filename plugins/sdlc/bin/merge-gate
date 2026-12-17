@@ -1,0 +1,181 @@
+#!/usr/bin/env bash
+# The only approve + squash operation. No caller-supplied verdict, head or trust root.
+set -uo pipefail
+
+stop() { printf '%s\n' "$1" >&2; exit 1; }
+usage() { stop 'usage: merge-gate github|local PR merge|autopilot|merge-buddy [--allow-merge] [--dry-run]'; }
+provider=${1:-} n=${2:-} entry=${3:-}
+[[ $n =~ ^[1-9][0-9]{0,9}$ ]] || usage
+shift 3 || usage
+apply=no
+case "$entry:$*" in
+    merge:|autopilot:--allow-merge) apply=yes ;;
+    merge:--dry-run|autopilot:--allow-merge\ --dry-run|autopilot:--dry-run|merge-buddy:--dry-run|merge-buddy:) ;;
+    autopilot:) printf 'merge-ready: stopped without --allow-merge\n'; exit 0 ;;
+    *) usage ;;
+esac
+
+root=$(git rev-parse --show-toplevel) && cd "$root" || stop 'run from the project checkout'
+tracker=.aisdlc/tracker
+prs=$tracker/prs.jsonl
+case "$provider" in
+    github)
+        repo=$(gh repo view --json url --jq .url) || stop 'cannot identify GitHub repository'
+        [[ $repo =~ ^https://([a-zA-Z0-9.-]+)/([a-zA-Z0-9_.-]+)/([a-zA-Z0-9_.-]+)$ ]] || stop 'invalid GitHub repository'
+        host=${BASH_REMATCH[1]} owner=${BASH_REMATCH[2]} name=${BASH_REMATCH[3]}
+        api="repos/$owner/$name/pulls/$n" ;;
+    local) repo=$(pwd -P) || stop 'cannot identify local repository' ;;
+    *) usage ;;
+esac
+
+# Read the PR and its head's checks together. Never silently truncate a gate.
+github_pr() {
+    gh api --hostname "$host" graphql -f owner="$owner" -f name="$name" -F n="$n" -f query='
+    query($owner:String!, $name:String!, $n:Int!) {
+      repository(owner:$owner, name:$name) { pullRequest(number:$n) {
+        state isDraft headRefOid baseRefName mergeable author { login }
+        labels(first:100) { pageInfo { hasNextPage } nodes { name } }
+        comments(last:100) { nodes { body } }
+        commits(last:1) { nodes { commit { oid statusCheckRollup { contexts(first:100) {
+          pageInfo { hasNextPage } nodes {
+            ... on CheckRun { name status conclusion isRequired(pullRequestNumber:$n) }
+            ... on StatusContext { context state isRequired(pullRequestNumber:$n) }
+          }
+        } } } } }
+      } }
+    }' | jq -ce 'select(.errors == null) | .data.repository.pullRequest |
+        select(.labels.pageInfo.hasNextPage == false) | .labels = [.labels.nodes[].name]'
+}
+
+local_pr() {
+    jq -sce --argjson n "$n" 'map(select(.number == $n)) | select(length == 1) | .[0] |
+        .state |= ascii_upcase' "$prs"
+}
+
+checks_for_head() {
+    if [ "$provider" = local ]; then
+        if [ -e "$tracker/checks/$n.json" ]; then cat "$tracker/checks/$n.json"; else printf '[]\n'; fi
+        return
+    fi
+    jq -ce '.headRefOid as $head | .commits.nodes[0].commit | select(.oid == $head) |
+        if has("statusCheckRollup") and .statusCheckRollup == null then [] else
+        .statusCheckRollup.contexts | select(.pageInfo.hasNextPage == false) |
+        [.nodes[] | {name:(.name // .context), required:.isRequired,
+           state:(.state // (if .status == "COMPLETED" then .conclusion else .status end))}]
+        end' <<< "$pr"
+}
+
+# Use a disposable object store: even the read-only report must not write merge objects.
+local_mergeable() (
+    local scratch objects
+    objects=$(git rev-parse --path-format=absolute --git-path objects) || exit 1
+    scratch=$(mktemp -d) || exit 1
+    trap 'rm -rf "$scratch"' EXIT
+    GIT_OBJECT_DIRECTORY="$scratch" GIT_ALTERNATE_OBJECT_DIRECTORIES="$objects" \
+        git merge-tree --write-tree "refs/heads/$base" "$head" >/dev/null
+)
+
+qa_verdict() {
+    if [ "$provider" = github ]; then
+        jq -r '.comments.nodes[].body' <<< "$pr"
+    else
+        cat "$tracker/prs/$n.comments.md"
+    fi | awk '/^Verdict: (PASS|GAPS)([[:space:]]|$)/ { v=$2 } END { print v }'
+}
+
+gates() {
+    local labels checks failure qa
+    pr=$("${provider}_pr" 2>/dev/null) || stop "PR #$n not found or unreadable"
+    [ "$(jq -r '.state' <<< "$pr")" != MERGED ] || stop "PR #$n is already merged"
+    jq -e '.state == "OPEN" and .isDraft == false' <<< "$pr" >/dev/null || stop "PR #$n must be open and non-draft"
+    labels=$(jq -er '[.labels[] | select(. == "review" or . == "blocked" or . == "changes-requested" or . == "merge-ready")] | join(",")' <<< "$pr") || stop 'gate 1: labels unavailable'
+    [ "$labels" = merge-ready ] || stop "gate 1: label is ${labels:-absent} — not merge-ready"
+
+    checks=$(checks_for_head 2>/dev/null) || stop 'gate 2: required checks unavailable'
+    failure=$(jq -ers 'select(length == 1) | .[0] | select(type == "array") |
+        [.[] | select(.required != false) | select(.state != "SUCCESS" or (has("required") and .required != true)) |
+         "check \(.name // "unknown") is \(.state // "unknown")"] | .[0] // ""' <<< "$checks") || stop 'gate 2: invalid check data'
+    [ -z "$failure" ] || stop "gate 2: $failure"
+
+    base=$(jq -er '.baseRefName | select(type == "string" and length > 0)' <<< "$pr") || stop 'gate 3: missing base'
+    if [ "$provider" = local ]; then
+        branch=$(jq -er '.branch | select(type == "string" and length > 0)' <<< "$pr") || stop 'gate 3: missing branch'
+        git check-ref-format "refs/heads/$base" && git check-ref-format "refs/heads/$branch" || stop 'gate 3: invalid branch'
+        head=$(git rev-parse --verify "refs/heads/$branch^{commit}" 2>/dev/null) || stop 'gate 3: missing head'
+        local_mergeable 2>/dev/null || stop 'gate 3: head has conflicts — resolve before merging'
+    else
+        head=$(jq -er '.headRefOid' <<< "$pr") || stop 'gate 3: missing head'
+        case "$(jq -r '.mergeable' <<< "$pr")" in
+            MERGEABLE) ;;
+            CONFLICTING) stop 'gate 3: head has conflicts — resolve before merging' ;;
+            *) stop 'gate 3: mergeability unknown' ;;
+        esac
+    fi
+    [[ $head =~ ^[0-9a-f]{40}([0-9a-f]{24})?$ ]] || stop 'gate 3: invalid head'
+    qa=$(qa_verdict 2>/dev/null) || stop 'gate 4: no QA verdict comment yet'
+    case "$qa" in
+        PASS) ;;
+        GAPS) stop 'gate 4: QA verdict is GAPS — fix blocking findings first' ;;
+        *) stop 'gate 4: no QA verdict comment yet' ;;
+    esac
+    request=$(jq -cn --arg repo "$repo" --arg via "$entry" --argjson pr "$n" --arg base "$base" --arg head "$head" \
+        '{action:"approve+squash",repo:$repo,pr:$pr,base:$base,head:$head,via:$via}') || stop 'cannot build signature request'
+}
+
+authorize() {
+    local sig=".aisdlc/merge/$n.sig"
+    [ -f "$sig" ] && printf '%s\n' "$request" | ssh-keygen -Y verify -f /etc/aisdlc/merge_signers \
+        -I operator -n aisdlc-merge -s "$sig" >/dev/null 2>&1 ||
+        stop "No verified consent. Have the operator verify and sign this line outside the agent (ssh-keygen -Y sign -n aisdlc-merge), install $sig and retry, or merge manually: $request"
+}
+
+github_merge() {
+    local me author signed=$request message="Operator authorized squash of $head."
+    me=$(gh api --hostname "$host" user --jq .login) && [ -n "$me" ] || stop 'cannot identify reviewer'
+    author=$(jq -er '.author.login' <<< "$pr") || stop 'cannot identify author'
+    authorize
+    if [ "$me" = "$author" ]; then
+        gh api --hostname "$host" -X POST "repos/$owner/$name/issues/$n/comments" -f body="Self-authored PR: $message" >/dev/null || stop 'approval comment failed'
+    else
+        gh api --hostname "$host" -X POST "$api/reviews" -f event=APPROVE -f commit_id="$head" -f body="$message" |
+            jq -e --arg sha "$head" '.state == "APPROVED" and .commit_id == $sha' >/dev/null || stop 'approval failed'
+    fi
+    gates
+    [ "$signed" = "$request" ] || stop 'PR changed after approval; inspect the review and sign again'
+    authorize
+    gh api --hostname "$host" -X PUT "$api/merge" -f merge_method=squash -f sha="$head" |
+        jq -e '.merged == true' >/dev/null || stop 'squash refused; inspect the existing approval and branch protection'
+    printf 'PR: #%s (%s/pull/%s)\n' "$n" "$repo" "$n"
+}
+
+local_merge() {
+    local tmp title commit signed=$request
+    [ "$(git symbolic-ref -q HEAD)" = "refs/heads/$base" ] && git diff --quiet && git diff --cached --quiet ||
+        stop 'check out the clean PR base before local merge'
+    git merge-base --is-ancestor "$head" HEAD
+    case $? in
+        0) stop 'head already included in base' ;;
+        1) ;;
+        *) stop 'cannot compare head and base' ;;
+    esac
+    title=$(jq -er '.title' <<< "$pr") || stop 'missing PR title'
+    authorize
+    tmp=$(mktemp -d "$tracker/merge.XXXXXX") || stop 'cannot stage tracker update'
+    trap 'rm -rf "$tmp"' EXIT
+    jq -c --argjson n "$n" --arg sha "$head" --arg me "${AISDLC_USER:-local-user}" --arg now "$(date -u +%FT%TZ)" '
+        if .number == $n then .reviews += [{by:$me,verdict:"approve",at:$now,commit_id:$sha}]
+        else . end' "$prs" > "$tmp/prs" && mv "$tmp/prs" "$prs" || stop 'local approval failed'
+    gates
+    [ "$signed" = "$request" ] || stop 'PR changed after approval; inspect the review and sign again'
+    authorize
+    git merge --squash "$head" >/dev/null && git commit -m "$title (#$n)" >/dev/null && commit=$(git rev-parse HEAD) || stop 'local squash failed; inspect checkout'
+    jq -c --argjson n "$n" --arg mc "$commit" '
+        if .number == $n then .state="merged" | .mergeCommit=$mc else . end' "$prs" > "$tmp/prs" && mv "$tmp/prs" "$prs" || stop "squashed as $commit; repair tracker record"
+    rmdir "$tmp"
+    trap - EXIT
+    printf 'PR: #%s (local#%s)\n' "$n" "$n"
+}
+
+gates
+if [ "$apply" = no ]; then printf '%s\n' "$request"; exit 0; fi
+"${provider}_merge"
