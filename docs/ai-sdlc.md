@@ -143,6 +143,28 @@ and continues — the gate is advisory when the tool is missing. Raise the thres
 function length.
 
 
+### Independent review passes
+
+`/sdlc:review <pr#>` runs one code reviewer unless you pass `--adversarial` or set
+`review-adversarial: true` in `.claude/sdlc.md`. Spec-only changes use the five spec lenses
+without launching either code pass.
+
+Each code pass starts a new `code-reviewer`. The second gets the PR worktree and base commit
+instead of the aggregate diff. It examines the commit history first. Both see the same CI and
+conflict signals, but the caller keeps the first pass's findings and verdict out of the second.
+The stricter verdict wins. Matching file and line collapse to one finding at the higher severity;
+only findings unique to the second pass carry `(adversarial)`. The report shows per-pass counts
+before the merged totals. After an autofix push the same process starts over at the new head.
+
+The reviewer does not request persistent agent memory. Claude Code therefore has no reviewer
+memory to preload or extra editing tools to grant through that feature. Existing notes are not
+deleted. Project-wide memory settings and other agents are unchanged. This is not a filesystem
+sandbox: both passes still need the same checkout and shell access for verification.
+
+With both CLIs installed, run `node --test plugins/sdlc/tests/reviewer_memory_test.mjs` in
+the harness repository to inspect dispatches offline. It uses disposable homes and a loopback
+endpoint to check the inputs and tool lists, not to judge review quality.
+
 ### QA before humans
 
 `auto-qa` re-derives the use cases from the spec *before* reading the implementation. Reading the
