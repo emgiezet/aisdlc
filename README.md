@@ -201,6 +201,11 @@ functions that grew past CC 10 or CC 25; `verify` runs the
 every spec `UC-<n>` is named by a changed test and that no test was deleted or switched off (a
 deletion retired in `.claude/retired-tests` on the base passes), and ship does not run without its PASS.
 
+`/sdlc:init` sets `verify` from the profile's all-in-one command or the stack checks.
+For existing projects, `/sdlc:update` proposes a missing key without changing existing values.
+If your phases include `verify`, `aisdlc add` requires a non-empty array of commands before
+claiming an issue or scoring a spec, even with `--no-pr` or `--force`.
+
 ### Why it holds together
 
 - **The spec replaces the plan gate.** `/sdlc:implement` never asks a question: it resolves

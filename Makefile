@@ -322,6 +322,8 @@ sandbox: ## Instantiate the eval sandbox with its approved specs → $(SANDBOX_D
 		git config user.email sandbox@localhost && git config user.name "aisdlc sandbox" && \
 		git add -A && git commit -q -m "chore: sandbox baseline with approved specs" && \
 		git update-ref refs/remotes/origin/main HEAD
+	@mkdir -p "$(SANDBOX_DIR)/.aisdlc"
+	@printf '%s\n' '{"verify":["make verify"]}' > "$(SANDBOX_DIR)/.aisdlc/config.json"
 	@echo "Sandbox ready at $(SANDBOX_DIR)"
 	@echo "  approved specs: $$(ls $(SANDBOX_DIR)/specs | tr '\n' ' ')"
 	@echo ""

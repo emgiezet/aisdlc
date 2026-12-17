@@ -1074,7 +1074,7 @@ printf '\nmodel_roles full: models key maps every phase (UC-2)\n'
 R="$WORK/mr-uc2"
 fresh_repo "$R"
 mkdir -p "$R/.aisdlc"
-printf '{"model_roles":{"smol":"haiku","slow":"opus"}}\n' > "$R/.aisdlc/config.json"
+printf '{"verify":["true"],"model_roles":{"smol":"haiku","slow":"opus"}}\n' > "$R/.aisdlc/config.json"
 "$AISDLC" add SBX-1 --repo "$R" --model sonnet >/dev/null 2>&1
 TF="$(ls -1 "$R"/.aisdlc/tasks/*/task.json 2>/dev/null | head -1)"
 [ "$(jq 'has("models")' "$TF")" = "true" ] \
@@ -1225,13 +1225,64 @@ rm -f "$STUB_DIR/gh"
 
 
 # --------------------------------------------------------------------------- #
+printf '\nSDLC-013: verify configuration is checked before queueing\n'
+R="$WORK/verify-admission"
+fresh_repo "$R"
+mkdir -p "$R/.aisdlc/tracker/issues"
+printf -- '- **Tracker descriptor:** `.claude/trackers/local.md`\n' > "$R/.claude/sdlc.md"
+local_issue 1 open bug ""
+local_issue 2 open bug ""
+cp -R "$R/.aisdlc/tracker" "$WORK/verify-unclaimed"
+printf 'existing-task\n' > "$R/.aisdlc/queue.jsonl"
+verify_refusal() {
+    local name="$1" err rc
+    shift
+    err="$(AISDLC_STUB_TRACE="$R/model.log" "$AISDLC" "$@" --repo "$R" 2>&1 >"$R/add.out")"; rc=$?
+    if [ "$rc" -ne 0 ] && [[ "$err" == *'.aisdlc/config.json'*'"verify"'*'command'* ]] &&
+        ! grep -Eq 'trying the next candidate|every candidate was claimed' "$R/add.out" &&
+        cmp -s "$R/.aisdlc/queue.jsonl" <(printf 'existing-task\n') &&
+        [ -z "$(task_field "$R" .id)" ] && [ ! -e "$R/model.log" ] &&
+        diff -qr "$WORK/verify-unclaimed" "$R/.aisdlc/tracker" >/dev/null; then
+        ok "SDLC-013 $name: refused before scoring, claim or enqueue"
+    else
+        bad "SDLC-013 $name" "rc=$rc stderr=$err; check queue, tracker and model trace"
+    fi
+}
+rm "$R/.aisdlc/config.json"
+verify_refusal 'UC-1 absent config' add SBX-1
+for config in '{}' '{"verify":[]}' '{"verify":"make"}' '{"verify":["make",null]}' '{"verify":["  "]}'; do
+    printf '%s\n' "$config" > "$R/.aisdlc/config.json"
+    verify_refusal "UC-1 $config" add SBX-1
+done
+printf '{"readiness_min":80}\n' > "$R/.aisdlc/config.json"
+verify_refusal 'UC-1 before readiness' add SBX-1 --runtime omp --phase qa,verify
+verify_refusal 'UC-3 force' add SBX-1 --force
+verify_refusal 'UC-3 no PR' add SBX-1 --no-pr
+verify_refusal 'UC-9 issue' add --issue 1
+verify_refusal 'UC-9 pull' pull
+printf '{}\n' > "$R/.aisdlc/config.json"
+"$AISDLC" add SBX-1 --repo "$R" --phases implement,qa >/dev/null 2>&1 &&
+    [ "$(task_field "$R" '.phases | join(",")')" = "implement,qa" ] \
+    && ok "SDLC-013 UC-4: explicit phases without verify need no commands" \
+    || bad "SDLC-013 UC-4" "implement,qa not queued"
+R="$WORK/verify-valid"; fresh_repo "$R"
+printf '{"verify":["true"]}\n' > "$R/.aisdlc/config.json"
+"$AISDLC" add SBX-1 --repo "$R" >/dev/null 2>&1 &&
+    [ "$(task_field "$R" .id)" = "$(cat "$R/.aisdlc/queue.jsonl")" ] && [ -s "$R/.aisdlc/queue.jsonl" ] \
+    && ok "SDLC-013 UC-2: valid commands admit a default task" \
+    || bad "SDLC-013 UC-2" "task not queued"
+grep -Eq '"verify":[[:space:]]*\[[[:space:]]*"[^"]+"' <<<"$HELP_OUT" \
+    && ok "SDLC-013 UC-5: help shows a verify command array" \
+    || bad "SDLC-013 UC-5" "missing verify example"
+
+# SDLC-013 UC-10: config can change between add and run.
 printf '\nverify is the last gate before ship, and it reads git, not reports\n'
 verify_case() {  # <name> <stub mode> <config json> — expects FAIL and no ship
     local name="$1" mode="$2" config="$3"
     R="$WORK/verify-$name"
     fresh_repo "$R"
-    [ -n "$config" ] && printf '%s\n' "$config" > "$R/.aisdlc/config.json"
     "$AISDLC" add SBX-1 --repo "$R" >/dev/null 2>&1
+    [ -n "$config" ] && printf '%s\n' "$config" > "$R/.aisdlc/config.json"
     AISDLC_STUB="$mode" "$AISDLC" run --repo "$R" --once >/dev/null 2>&1
     D="$(ls -d "$R"/.aisdlc/tasks/*/ | head -1)"
 }
