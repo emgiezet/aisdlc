@@ -246,8 +246,7 @@ Phases that run natively (`scope-check`, `verify`) add no entry.
 ## Queue configuration
 
 The queue runner reads per-repo defaults from `.aisdlc/config.json`, written by `/sdlc:init`.
-All settings can also be overridden by environment variable or by a flag on `aisdlc add`.
-Precedence for every setting: CLI flag > `.aisdlc/config.json` > environment variable > built-in default.
+Where overrides exist, precedence is CLI flag > `.aisdlc/config.json` > environment variable > built-in default.
 
 | Setting | Config key | Env variable | Default | Notes |
 |---------|------------|--------------|---------|-------|
@@ -257,6 +256,7 @@ Precedence for every setting: CLI flag > `.aisdlc/config.json` > environment var
 | workers | `workers` | `AISDLC_WORKERS` | `3` | Parallel workers for `aisdlc run` |
 | label | `label` | `AISDLC_LABEL` | `ai-sdlc` | PR label applied by ship |
 | specs dir | `specs_dir` | `AISDLC_SPECS_DIR` | `specs` | Root for spec files |
+| verification commands | `verify` | — | *(required for the verify phase)* | A non-empty array of shell commands, e.g. `["make verify"]`. `add` checks the list before scoring or claiming; `verify` runs the current commands in order in the task worktree. |
 | billing | `billing` | `AISDLC_BILLING` | `api` | `api` or `subscription` — see below |
 | runtime | `runtime` | `AISDLC_RUNTIME` | `auto` | `auto` (omp if installed, else claude — resolved at `add` and stored on the task), `omp` or `claude`. No installed runtime → `add` refuses |
 | model roles | `model_roles` | — | *(absent)* | Maps `smol`/`default`/`slow` roles to model names; see below. Absent = today's behaviour |
@@ -445,6 +445,7 @@ causes across the entire workflow.
 
 | Symptom | Real cause | Fix |
 |---------|-----------|-----|
+| `add` or `pull` refuses the `verify` configuration | Missing or empty array, or a blank or non-string entry | Set `verify` in `.aisdlc/config.json` to your project's checks. `/sdlc:update` proposes a missing key but preserves existing values. Neither `--force` nor `--no-pr` bypasses this check. |
 | PRs look fine, reviewers keep finding gaps | Specs describe intent, not observable results | `spec-authoring`: rewrite UCs so a test can read the result |
 | Agents drift into unrelated code | `Out:` scope is thin | Name the adjacent modules explicitly |
 | The same mistake in every task | Harness defect, not a model defect | Fix the playbook or rule; add an eval scenario for it |

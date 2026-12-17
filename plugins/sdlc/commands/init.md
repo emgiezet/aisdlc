@@ -143,15 +143,15 @@ Router near the top, and leave the rest alone.
 - **Verification map** stays `none` here. It describes how to drive a *running* app, which this
   command cannot observe from a static checkout — `/sdlc:verify-map` writes it, later, by
   launching the app and driving one feature.
-- `.aisdlc/config.json` — runner defaults: `{"model", "budget", "base", "workers", "label",
-  "specs_dir", "billing", "readiness_min": null, "max_open_prs": null, "max_run_usd": null}`,
-  plus `"harness_version"` from `${CLAUDE_PLUGIN_ROOT}/.claude-plugin/plugin.json`, which
-  `/sdlc:update` compares to find stale generated files. Pick `base` from the default branch.
-  `"billing": "subscription"` under a Claude Pro/Max plan (no per-token cost: the queue omits
-  the spend cap and records `cost_usd: null`, not a misleading zero); else omit it or `"api"`.
-  Leave `"runtime"` out — `auto` runs omp if installed, else claude; pin `"claude"` or `"omp"`
-  only for, say, a CI stage. `"archive_transcripts": "off"` keeps transcripts out of the archive.
-  The `null` keys mean disabled/unlimited until given a threshold. Never overwrite an operator's value.
+- `.aisdlc/config.json` — `model`, `budget`, `base` (default branch), `workers`, `label`, `specs_dir`,
+  `harness_version` from `${CLAUDE_PLUGIN_ROOT}/.claude-plugin/plugin.json` for `/sdlc:update`.
+  Set `readiness_min`, `max_open_prs`, `max_run_usd` to `null` (disabled). Preserve operator values.
+  `billing`: `subscription` for Claude Pro/Max (no spend cap, `cost_usd: null`), otherwise `api`.
+  Omit `runtime` (auto: omp then claude) unless pinning one. `"archive_transcripts": "off"` opts out.
+  **Derive `verify`** from `.claude/sdlc.md`: use `One command that runs everything` as a one-item
+  JSON array unless absent or `none`. Otherwise collect executable commands row by row from
+  `Stacks and verification`, Lint → Types → Tests, one string per command. Skip `—`, `none`,
+  blanks and placeholders. No commands → `"verify": []`; report the queue block in Phase 4.
 - `specs/.gitkeep` and `specs/briefs/.gitkeep` — so both directories exist before the first artefact.
 - `.gitignore` — append `.aisdlc/` if absent (runner state and the `local` tracker; never committed).
 - Labels (`github` only): **ensure-labels** with the profile's PR label, the four pipeline labels,
@@ -189,7 +189,7 @@ CLAUDE.md (<n> lines) · <n> playbooks · <n> rules files · .claude/sdlc.md · 
 <each command and its real result>
 
 ## Could not determine
-<every gap, with what to do about it — do not leave these implied>
+<all gaps and fixes; if verify is empty, say aisdlc add refuses verification tasks until it is set>
 
 ## Next
 1. Read CLAUDE.md and the playbooks. They are yours now; correct anything that reads wrong.
