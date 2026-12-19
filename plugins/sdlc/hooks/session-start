@@ -43,7 +43,7 @@ aisdlc add <TICKET>. Every other command is listed under /${NAME}: and documente
 Skills load by name: spec-authoring, task-router, dense-testing, code-review, security-review,
 pipeline-contracts, discovery, architecture-review, rest-api-design, graphql-api-design, harness-eval,
 agent-orchestration.
-Agents: auto-qa, code-reviewer.
+Agents: auto-qa, code-reviewer; sdlc-scribe — read-only collector, dispatched only when model_roles is set.
 
 Tracker and browser access go through the descriptors named in .claude/sdlc.md — never call gh or a
 browser directly. Force pushes, --no-verify and test deletion are blocked by hooks, not by intention."
@@ -102,7 +102,9 @@ Skills (load with the Skill tool):
 - rest-api-design     — resource naming, status codes, one error envelope, bounded pagination, breaking changes
 - graphql-api-design  — nullability, mutation input/payload shape, connections, N+1, breaking schema changes
 
-Agents: auto-qa — verifies an implementation against its spec; code-reviewer — reviews a PR spec-first.
+Agents: auto-qa — verifies an implementation against its spec; code-reviewer — reviews a PR spec-first;
+sdlc-scribe — gathers tracker and git facts for close-fixed, merge-buddy and changelog, only when
+model_roles is set in .aisdlc/config.json; it changes nothing and decides nothing.
 
 Tracker and browser access go through the descriptors named in .claude/sdlc.md — never call gh or a
 browser directly from a /${NAME} command.

@@ -326,6 +326,9 @@ comes from its frontmatter, so what `model_roles` controls there is only whether
 happens at all. `followup` deliberately does not delegate: its single comment read is smaller than
 the dispatch that would carry it.
 
+`make validate` requires `plugins/sdlc/agents/sdlc-scribe.md` beside the other two agents.
+Both session-start banners list it as a read-only collector that runs only when `model_roles` is set.
+
 ```json
 {"model": "sonnet", "model_roles": {"smol": "haiku", "slow": "opus"}}
 ```
