@@ -1,5 +1,5 @@
 .PHONY: help validate validate-slopguard selftest sandbox harness-eval eval-dry templates \
-        bump-patch bump-minor bump-major bump-slopguard tool-integration
+        bump-patch bump-minor bump-major bump-slopguard tool-integration skill-triggers
 
 PLUGIN_JSON := plugins/sdlc/.claude-plugin/plugin.json
 SLOPGUARD_PLUGIN_JSON := plugins/slop-guard/.claude-plugin/plugin.json
@@ -15,7 +15,8 @@ CONFIG_STRICT := $(if $(CI),--strict,)
 SCRIPTS := plugins/sdlc/hooks/run-hook.cmd plugins/sdlc/hooks/session-start \
            plugins/sdlc/hooks/guard plugins/sdlc/bin/aisdlc \
            evals/harness/run.sh evals/harness/run_test.sh evals/harness/selftest.sh \
-           evals/harness/stub-claude evals/harness/stub-gh
+           evals/harness/stub-claude evals/harness/stub-gh \
+           evals/harness/skill-triggers.sh evals/harness/skill_triggers_test.sh
 COMMANDS := init update slopguard-setup spec decompose mockup implement qa ship \
             review fix-pr review-prs autopilot continue merge merge-buddy followup close-fixed changelog \
             issue triage root-cause fix-issue \
@@ -184,9 +185,11 @@ validate: validate-slopguard ## Validate manifests, required files, and shell sc
 		(shellcheck -S warning plugins/sdlc/hooks/guard plugins/sdlc/hooks/session-start \
 		            plugins/sdlc/bin/aisdlc evals/harness/run.sh evals/harness/run_test.sh \
 		            evals/harness/selftest.sh evals/harness/stub-claude evals/harness/stub-gh \
+		            evals/harness/skill-triggers.sh evals/harness/skill_triggers_test.sh \
 		            && echo "  ✓ shellcheck clean") || \
 		echo "  – shellcheck not installed, skipped"
 	@evals/harness/run_test.sh
+	@evals/harness/skill_triggers_test.sh
 	@if test -x plugins/sdlc/tests/run-tests; then \
 		echo "Running sdlc hook tests..."; \
 		plugins/sdlc/tests/run-tests; \
@@ -344,6 +347,9 @@ eval-dry: ## Spot-check the skill trigger eval sets locally (no API calls)
 			printf "  ✗ %-16s INVALID JSON\n" "$$name"; exit 1; \
 		fi; \
 	done
+
+skill-triggers: ## Opt-in, costs money: real Skill calls vs should_trigger — make skill-triggers MODEL=haiku [SKILL=task-router]
+	@evals/harness/skill-triggers.sh --model "$${MODEL:-}" $${SKILL:+--skill "$$SKILL"}
 
 templates: ## Copy raw templates into a project (no agent): make templates TARGET=~/code/app
 ifndef TARGET

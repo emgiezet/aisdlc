@@ -608,6 +608,7 @@ aisdlc logs <id>                                 # read what it actually did
 make validate       # manifests, required files, instruction budgets, shellcheck
 make selftest       # 128 assertions over the queue runner, using a stub claude and a stub omp — no API calls
 make eval-dry       # skill trigger sets, structural check only
+make skill-triggers MODEL=haiku SKILL=task-router   # paid opt-in, ANTHROPIC_API_KEY; omit SKILL for all sets
 make harness-eval MODEL=haiku [SCENARIO=go-endpoint]   # the real thing; costs money
 make tool-integration              # real-binary parser tests; needs pinned toolchain (CI); skips per tool otherwise
 ```
