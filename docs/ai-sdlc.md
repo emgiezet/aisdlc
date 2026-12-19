@@ -450,7 +450,8 @@ causes across the entire workflow.
 | The same mistake in every task | Harness defect, not a model defect | Fix the playbook or rule; add an eval scenario for it |
 | Green suite, low trust | Density floors not applied, or tests assert on mocks | `dense-testing` |
 | Only works on the top model | Instructions rely on inference | `harness-eval`: commands over intentions, examples over descriptions |
-| Cost per PR climbing | Specs too large; whole-repo context per task | Split specs; check the router loads one playbook |
+| Cost per PR climbing | Specs too large, or a model tier the work does not need | Split specs; `harness-eval`: compare models on the same scenarios before tuning |
+| Every task pays for conventions it does not use | One root file loaded whole for every task | `task-router`: move conventions into playbooks and path-scoped rules |
 | Review queue growing faster than merges | Generation outran review capacity | Queue fewer, larger-value tasks — throughput is merges, not PRs |
 | `BLOCKED` on the same ambiguity repeatedly | The spec template is missing a section your domain needs | Extend the template, not the individual spec |
 | Task status `refused` with `depends-on not met: <TOKEN>` | Dependent slice queued or run before its prerequisite merged | Wait for the prerequisite to merge; its `verify-report.md` must show `PASS` in the base tree |

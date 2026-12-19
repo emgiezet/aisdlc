@@ -3,8 +3,9 @@ name: task-router
 description: >
   Maintain a project's instruction hierarchy — a small CLAUDE.md routing table plus
   task-scoped playbooks and path-scoped rules — so agents load only what the task needs.
-  Use when a CLAUDE.md has grown too large, agents ignore or contradict instructions, token
-  cost per task is rising, or when adding a playbook, rule file, or router row to a project.
+  Use when a CLAUDE.md has grown too large, agents ignore or contradict instructions, every
+  task pays tokens for conventions it does not use, or when adding a playbook, rule file, or
+  router row to a project. For per-PR cost, model comparison or eval results, use harness-eval.
 ---
 
 # Task Router
