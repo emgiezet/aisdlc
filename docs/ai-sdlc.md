@@ -69,6 +69,12 @@ path-scoped rule — means a migration task loads migration instructions and not
 Cheaper, and measurably better at following what it did load. See the `task-router` skill for the
 budgets and the diagnosis steps.
 
+`/sdlc:init` and `/sdlc:update` run the installed plugin's read-only `bin/router-check`. A file
+row needs the named file in the project. An `/sdlc:` command needs that command in the plugin,
+regardless of arguments. The final `Anything else` row uses the root instructions and path-scoped
+rules without another playbook. `make templates TARGET=<dir>` from a harness checkout copies raw
+templates only: fill in the placeholder paths and write the rules yourself.
+
 ### Tests are a net, and nets are judged by hole size
 
 Agent defects are scattered and specific rather than systematic, so **the number of behaviours

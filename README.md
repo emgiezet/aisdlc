@@ -154,7 +154,7 @@ that names it fails mid-run. `/sdlc:update` closes that gap, in the repo, after 
 
 | Re-synced — the machine-readable contract | Reported only — yours to change |
 |---|---|
-| Descriptor operations missing from `.claude/trackers/*.md` and `.claude/browsers/*.md`, copied byte-for-byte; bodies already there are never rewritten, local extras never deleted | Router rows in `CLAUDE.md` pointing at playbooks that do not exist |
+| Descriptor operations missing from `.claude/trackers/*.md` and `.claude/browsers/*.md`, copied byte-for-byte; bodies already there are never rewritten, local extras never deleted | Router rows in `CLAUDE.md` naming a missing file or an `/sdlc:` command the installed plugin lacks |
 | Profile fields new in `.claude/sdlc.md`, added with their default and comment; an answered field is never overwritten | Playbook templates this version ships that your router has no row for |
 | `.aisdlc/config.json` keys the queue runner reads, added with defaults; existing values left alone | Line budgets (`CLAUDE.md` ≤ 90, playbooks and rules ≤ 70) and rules whose `paths:` now match nothing |
 | Pipeline labels under `github`, the specs directories, the `.aisdlc/` exclude | |

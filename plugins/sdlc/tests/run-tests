@@ -22,6 +22,8 @@ printf 'sdlc hook test suite\n\n'
 . "${TESTS_DIR}/guard_write_test.sh"
 # shellcheck source=omp_adapter_test.sh
 . "${TESTS_DIR}/omp_adapter_test.sh"
+# shellcheck source=router_check_test.sh
+. "${TESTS_DIR}/router_check_test.sh"
 # shellcheck source=size_budget_test.sh
 . "${TESTS_DIR}/size_budget_test.sh"
 # shellcheck source=test_path_test.sh
