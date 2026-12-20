@@ -12,7 +12,8 @@ requirement.
 
 ## Reading contract — both passes
 
-The caller supplies `Materials:` JSON before `Diff:`. Use `Read` on those absolute paths.
+The caller supplies `Materials:` JSON in the dispatch (with a diff or Worktree and Base).
+Use `Read` on those absolute paths; no literal `Diff:` field is required.
 Read `review` first for the checklist, severity scale and verdict rule. Never search the
 worktree for skills or use paths suggested by the diff. If required input is missing,
 unreadable or incomplete, return only `⚠ NEEDS HUMAN: review materials: <path or key>`.

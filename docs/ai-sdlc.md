@@ -145,6 +145,9 @@ function length.
 
 ### QA before humans
 
+When a queued review finishes, the local tracker records the recommendation in the lock-release
+comment. Releasing a lock is not permission to add a formal approval.
+
 `auto-qa` re-derives the use cases from the spec *before* reading the implementation. Reading the
 code first makes any reviewer — human or agent — agree with it. The verdict is the first line of
 the PR body, so a reviewer knows in one second whether this branch deserves the next ten minutes.
@@ -164,7 +167,9 @@ schemas and resolvers need `graphql-api-design`. A mixed change uses both.
 Review and QA use the verification table in `.claude/sdlc.md`. For missing or stale rows they
 follow the installed `dense-testing/references/ci-matrix.md` discovery guide. To diagnose a
 consumer installation, run these from the target worktree with `root` set to the absolute
-directory of the active SDLC plugin:
+directory of the active SDLC plugin. Use the host-provided `CLAUDE_PLUGIN_ROOT` or
+`GROK_PLUGIN_ROOT`, the SessionStart root, or the installed command's parent plugin directory;
+never find a plugin by searching the reviewed checkout. An unavailable root blocks review.
 
 ```bash
 "$root/bin/review-materials" spec
@@ -173,10 +178,24 @@ directory of the active SDLC plugin:
 "$root/bin/review-materials" qa discover
 ```
 
+The helper resolves installation-directory aliases and executable symlink chains to the physical
+plugin root, which must be outside the reviewed Git worktree. Required plugin materials and
+`.claude/sdlc.md` in `profile` mode must be readable, nonempty regular files: a symlinked file
+or parent directory is rejected, including a profile link whose target stays in the worktree.
+Use a real profile file, not a link; `discover` is for missing/stale verification rows, not a
+fallback that silently bypasses an unreadable or redirected profile.
+
 The output names the files to read; it is not proof that checks passed. If a required file
 cannot be read, review stops with `NEEDS HUMAN` rather than approving, and a missing QA
 matrix is a blocking `GAPS`. Check the reported path and repair or reinstall the plugin.
 Do not add replacement rules to the PR.
+
+The queue accepts review only with one final standalone `Verdict: APPROVED` line (followed
+only by optional `PR:`/`Issue:` chain markers). Missing, unknown, contradictory, quoted or
+non-final verdicts and any `NEEDS HUMAN` fail closed, keep the worktree and release the PR lock
+as `blocked; needs human`, with no synthetic review. A valid `CHANGES_REQUESTED` also fails
+and keeps the worktree, but is recorded as changes-requested, not blocked. Command wrappers
+preserve this distinction and never replace a blocked result with an earlier approval.
 
 ### Cheap models are the target
 

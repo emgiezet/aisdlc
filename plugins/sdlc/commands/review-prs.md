@@ -48,7 +48,9 @@ Pass each review's output to the next step in a block:
 <output>
 ```
 
-Collect the `Verdict:` line from each review.
+Validate each outcome against `/sdlc:review` Phase 5. A `NEEDS HUMAN`, missing, unknown or
+contradictory verdict is blocked, never approved or changes-requested. Keep that worktree,
+record the reason without a `Verdict:` marker, and continue with the next PR.
 
 ---
 
@@ -56,9 +58,10 @@ Collect the `Verdict:` line from each review.
 
 ```
 ## review-prs
-Reviewed: <n> PRs
+Reviewed: <n> PRs · Blocked: <n> PRs
 
 <PR #{n}>: Verdict: APPROVED | CHANGES_REQUESTED
+<blocked PR #{n}>: ⚠ NEEDS HUMAN: <reason>
 …
 
 Skipped (claimed): PR #{n} — claimed by <login>, …

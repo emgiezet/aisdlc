@@ -4,8 +4,23 @@ set -uo pipefail
 
 fail() { printf 'review-materials: %s\n' "$1" >&2; exit 1; }
 usage() { fail 'expected spec | qa profile|discover | code profile|discover [rest] [graphql]'; }
-root=$(cd -P "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P) || fail 'cannot locate installed plugin'
+# Resolve the executable, including relative symlink chains, before locating its plugin.
+# A host installation alias is fine; required files inside that installation may not redirect.
+script=${BASH_SOURCE[0]}
+links=0
+while [ -L "$script" ]; do
+    links=$((links + 1))
+    [ "$links" -le 40 ] || fail 'cannot resolve installed helper: symlink cycle or chain too long'
+    dir=$(cd -P "$(dirname "$script")" && pwd -P) || fail 'cannot locate installed helper'
+    target=$(readlink "$script") || fail 'cannot resolve installed helper'
+    case "$target" in
+        /*) script=$target ;;
+        *) script="$dir/$target" ;;
+    esac
+done
+root=$(cd -P "$(dirname "$script")/.." && pwd -P) || fail 'cannot locate installed plugin'
 project=$(git rev-parse --show-toplevel) || fail 'run in the target worktree'
+project=$(cd -P "$project" && pwd -P) || fail 'cannot resolve target worktree'
 case "$root/" in "$project/"*) fail 'use an installed plugin outside the reviewed worktree' ;; esac
 
 require_file() {

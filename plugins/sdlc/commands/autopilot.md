@@ -23,6 +23,7 @@ Determine state using the first matching row:
 
 | State | Evidence | Next command |
 |-------|----------|-------------|
+| `blocked` | pipeline label is `blocked` | stop: `⚠ NEEDS HUMAN: PR is blocked`; dispatch nothing |
 | `unfinished-plan` | `specs/<T>/BLOCKED.md` or `specs/<T>/continue-plan.md` exists | `/sdlc:continue` |
 | `unreviewed` | pipeline label is `review`; `reviews` list is empty | `/sdlc:review {n} --autofix` |
 | `changes-requested` | pipeline label is `changes-requested` | `/sdlc:fix-pr {n}` |
@@ -49,9 +50,12 @@ For each step (max 6 total):
    — PREVIOUS STEP (/sdlc:<name>) said —
    <output>
    ```
-2. Re-run Phase 1 to get the new state.
-3. Stop if state is `merge-ready` and `--allow-merge` is absent.
-4. Stop if output contains `⚠ NEEDS HUMAN`; **label-pr** `blocked`.
+2. Before re-diagnosis, stop on `NEEDS HUMAN` or an invalid review outcome (review Phase 5),
+   including through `fix-pr`: remove other pipeline labels, **label-pr** `blocked`, keep the
+   worktree and report the reason without a `Verdict:` marker. Never reuse an earlier approval.
+   `fix-pr --ci-only` attempts no review: expect no new verdict and re-diagnose labels and CI.
+3. Re-run Phase 1 to get the new state.
+4. Stop if state is `merge-ready` and `--allow-merge` is absent.
 5. Stop if state is unchanged after a step; print
    `autopilot: no progress after /sdlc:<name>`.
 
@@ -69,7 +73,7 @@ Step 2: …
 Final state: <state>
 <⚠ NEEDS HUMAN: <reason> | merge-ready — run /sdlc:merge {n} to complete>
 
-Verdict: <from last /sdlc:review if any>
+Verdict: <actual last review verdict; omit if absent or this run stopped blocked>
 PR: #<n> (<url>)
 ```
 

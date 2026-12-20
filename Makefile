@@ -15,13 +15,13 @@ CONFIG_STRICT := $(if $(CI),--strict,)
 SCRIPTS := plugins/sdlc/hooks/run-hook.cmd plugins/sdlc/hooks/session-start \
            plugins/sdlc/hooks/guard plugins/sdlc/bin/aisdlc \
            evals/harness/run.sh evals/harness/run_test.sh evals/harness/selftest.sh \
-           evals/harness/stub-claude evals/harness/stub-gh \
-           plugins/sdlc/bin/review-materials
+           evals/harness/stub-claude evals/harness/stub-gh
 COMMANDS := init update slopguard-setup spec decompose mockup implement qa ship \
             review fix-pr review-prs autopilot continue merge merge-buddy followup close-fixed changelog \
             issue triage root-cause fix-issue \
             brainstorm discover synthetic-users backlog ux-shape ux-setup chart \
             test-env integration-tests verify-map ux-review retro arch-review
+SCRIPTS += plugins/sdlc/bin/review-materials
 SKILLS := spec-authoring task-router dense-testing harness-eval pipeline-contracts code-review discovery architecture-review rest-api-design graphql-api-design security-review agent-orchestration fleet-loop
 AGENTS := auto-qa code-reviewer
 PLAYBOOKS := api-endpoint db-change ui-feature service infra-change testing graphql-api
@@ -181,11 +181,11 @@ validate: validate-slopguard ## Validate manifests, required files, and shell sc
 		test -x "$$s" || (echo "  ✗ $$s NOT EXECUTABLE" && exit 1); \
 		echo "  ✓ $$s"; \
 	done
+	@if command -v shellcheck > /dev/null 2>&1; then shellcheck -S warning plugins/sdlc/bin/review-materials; fi
 	@command -v shellcheck > /dev/null 2>&1 && \
 		(shellcheck -S warning plugins/sdlc/hooks/guard plugins/sdlc/hooks/session-start \
 		            plugins/sdlc/bin/aisdlc evals/harness/run.sh evals/harness/run_test.sh \
 		            evals/harness/selftest.sh evals/harness/stub-claude evals/harness/stub-gh \
-		            plugins/sdlc/bin/review-materials \
 		            && echo "  ✓ shellcheck clean") || \
 		echo "  – shellcheck not installed, skipped"
 	@evals/harness/run_test.sh
