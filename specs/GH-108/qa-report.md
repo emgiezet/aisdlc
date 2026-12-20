@@ -1,5 +1,4 @@
 # QA report — GH-108
-
 Verdict: PASS
 
 ## Coverage
@@ -24,9 +23,13 @@ Executed offline with Claude CLI `2.1.346`; all controller responses stayed on a
 | `docker run --pull=never --rm -v "$PWD:/mnt" -w /mnt koalaman/shellcheck:stable -S warning plugins/sdlc/bin/scribe-dispatch` | Exit 0; no warnings |
 | `wc -l plugins/sdlc/commands/merge-buddy.md` | 83 lines, below the 220-line budget |
 
+Cross-PR check: the same host test passed 13/13 in a throwaway checkout combining #113–#120.
+Both dispatch paths used the installed `check-merge 41 merge-buddy` instead of `get-pr`
+and `get-pr-checks`. The test verifies the returned PR, base, head and entry, keeps private
+comments out of the result, and compares the fixture before and after the command.
+
 ## Not verified
 
 - Real model attention, instruction following, gate judgement and report quality: the controller chooses deterministic tool calls and synthetic final text. This is host-transport evidence, not a model-quality evaluation.
-- The #114 `check-merge` operation is not present in this independent worktree, so this run exercised the shipped `get-pr` path, not the combined post-merge path.
 - No production tracker, paid model, other CLI version or alternate host was exercised.
-- Full validate and full selftest were intentionally not run; verification was restricted to the affected offline checks.
+- The queue selftest does not drive model delegation. `CI= make validate` passed (725 + 18 + 117).

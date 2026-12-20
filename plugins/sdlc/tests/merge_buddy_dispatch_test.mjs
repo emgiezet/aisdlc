@@ -66,7 +66,7 @@ function operation(name, values = {}) {
   assert.ok(section, `missing local operation ${name}`);
   const body = section.match(/^`([^`]+)`/m)?.[1];
   assert.ok(body, `missing shell body for ${name}`);
-  return 'P=.aisdlc/tracker/prs.jsonl; ' + body.replace(/\{(state|label|n)\}/g, (_, key) => {
+  return 'P=.aisdlc/tracker/prs.jsonl; ' + body.replace(/\{(state|label|n|entry)\}/g, (_, key) => {
     assert.ok(Object.hasOwn(values, key), `missing parameter ${key}`);
     return values[key];
   });
@@ -96,28 +96,36 @@ async function exercise(t, roles) {
   const home = mkdtempSync(join(tmpdir(), 'sdlc-merge-buddy-'));
   t.after(() => rmSync(home, { recursive: true, force: true }));
   const cwd = join(home, 'project');
+  // Keep Git objects outside the snapshot. The guarded tracker resolves local branch refs.
+  function git(args) {
+    const run = spawnSync('git', args, { cwd: home, encoding: 'utf8' });
+    assert.equal(run.status, 0, run.stderr);
+    return run.stdout.trim();
+  }
+  git(['clone', '--quiet', '--shared', '--no-checkout', '--separate-git-dir', join(home, 'objects'),
+    git(['-C', plugin, 'rev-parse', '--show-toplevel']), cwd]);
+  const head = git(['-C', cwd, 'rev-parse', 'HEAD']);
+  for (const branch of ['fixture-base', 'fixture-review']) git(['-C', cwd, 'branch', branch, head]);
   seed(join(cwd, '.claude/sdlc.md'), 'Tracker descriptor: .claude/trackers/local.md\nPR label: ai-sdlc\n');
   seed(join(cwd, '.claude/trackers/local.md'), descriptor);
   seed(join(cwd, '.aisdlc/config.json'), JSON.stringify(roles ? { model_roles: { smol: 'haiku' } } : {}));
   seed(join(cwd, '.aisdlc/tracker/prs.jsonl'), JSON.stringify({ number: 41, title,
-    branch: 'HEAD', baseRefName: 'HEAD', labels: ['ai-sdlc', 'merge-ready'], state: 'open',
+    branch: 'fixture-review', baseRefName: 'fixture-base', labels: ['ai-sdlc', 'merge-ready'], state: 'open', isDraft: false,
     url: 'local#41', body_path: 'specs/FIXTURE/pr-body.md', reviews: [], verdict: 'PASS' }) + '\n');
-  seed(join(cwd, '.aisdlc/tracker/prs/41.comments.md'), `${privateComment}\nVerdict: PASS\n`);
+  seed(join(cwd, '.aisdlc/tracker/prs/41.comments.md'),
+    `2026-01-01T00:00:00Z @qa\n# QA report — FIXTURE\nVerdict: PASS\n${privateComment}\n`);
   seed(join(cwd, '.aisdlc/tracker/checks/41.json'), '[{"name":"fixture-check-108","state":"SUCCESS"}]');
   seed(join(cwd, 'specs/FIXTURE/pr-body.md'), 'PRIVATE_PR_BODY_108');
-  // Reuse only read-only HEAD operations in the existing checkout; no git init/commit/checkout.
-  const gitdir = spawnSync('git', ['rev-parse', '--absolute-git-dir'], { cwd: plugin, encoding: 'utf8' });
-  assert.equal(gitdir.status, 0, gitdir.stderr);
-  seed(join(cwd, '.git'), `gitdir: ${gitdir.stdout.trim()}\n`);
   const before = snapshot(cwd);
-  const detail = descriptor.includes('\n### check-merge\n') ? 'check-merge' : 'get-pr';
+  const guarded = descriptor.includes('\n### check-merge\n');
+  const detail = guarded ? 'check-merge' : 'get-pr';
   const reads = [
     ['profile', { name: 'Read', input: { file_path: join(cwd, '.claude/sdlc.md') } }],
     ['descriptor', { name: 'Read', input: { file_path: join(cwd, '.claude/trackers/local.md') } }],
     ['list-prs', { name: 'Bash', input: { command: operation('list-prs', { state: 'open', label: 'ai-sdlc' }) } }],
-    [detail, { name: 'Bash', input: { command: operation(detail, { n: '41' }) } }],
-    ['get-pr-checks', { name: 'Bash', input: { command: operation('get-pr-checks', { n: '41' }) } }],
+    [detail, { name: 'Bash', input: { command: operation(detail, { n: '41', entry: 'merge-buddy' }) } }],
   ];
+  if (!guarded) reads.push(['get-pr-checks', { name: 'Bash', input: { command: operation('get-pr-checks', { n: '41' }) } }]);
   let requests = 0, selected, sentSelector = false, dispatched = false, firstError;
   const steps = { parent: 0, collector: 0 };
   const pending = new Map(), results = new Map(), calls = [];
@@ -154,10 +162,11 @@ async function exercise(t, roles) {
         key = 'dispatch';
         // Explicitly block for the compact result; newer hosts otherwise launch async.
         call = { name: 'Agent', input: { subagent_type: 'sdlc:sdlc-scribe', description: 'Collect local queue facts', run_in_background: false,
-          prompt: `${childToken}. Read .claude/sdlc.md and its descriptor. Collect list-prs open ai-sdlc, ${detail} 41, get-pr-checks 41. Return only number, title, labels, mergeable, required checks and latest Verdict token. No mutations or gate decisions.` } };
+          prompt: `${childToken}. Read .claude/sdlc.md and its descriptor. Collect list-prs open ai-sdlc, ${guarded ? 'check-merge 41 merge-buddy' : 'get-pr 41, get-pr-checks 41'}. Return compact facts only. No mutations or gate decisions.` } };
       } else if (actor === 'collector' || (actor === 'parent' && selected === 'inline')) {
         const step = reads[steps[actor]++];
         if (step) [key, call] = step;
+        else if (guarded) result = JSON.stringify({ number: 41, title, pipeline: 'merge-ready', via: JSON.parse(results.get(detail)).via });
         else result = JSON.stringify({ number: 41, title, pipeline: 'merge-ready', mergeable: 'MERGEABLE',
           checks: [{ name: 'fixture-check-108', state: 'SUCCESS' }], verdict: 'PASS' });
       }
@@ -179,7 +188,7 @@ async function exercise(t, roles) {
     '--setting-sources', 'project', '--settings', '{"autoMemoryEnabled":false}', '--allowedTools', 'Read,Bash,Agent',
     '--permission-mode', 'dontAsk', '--no-session-persistence', '--max-turns', '12', '/sdlc:merge-buddy'],
   { cwd, timeout: 30000, stdio: ['ignore', 'pipe', 'pipe'], env: {
-    PATH: process.env.PATH, HOME: home, CLAUDE_CONFIG_DIR: join(home, '.claude'),
+    PATH: process.env.PATH, HOME: home, CLAUDE_CONFIG_DIR: join(home, '.claude'), CLAUDE_PLUGIN_ROOT: plugin,
     ANTHROPIC_BASE_URL: `http://127.0.0.1:${server.address().port}`, ANTHROPIC_API_KEY: 'offline-fixture',
     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1', DISABLE_AUTOUPDATER: '1', ENABLE_TOOL_SEARCH: 'false',
     HTTPS_PROXY: 'http://127.0.0.1:1', HTTP_PROXY: 'http://127.0.0.1:1', NO_PROXY: '127.0.0.1',
@@ -198,16 +207,25 @@ async function exercise(t, roles) {
   assert.match(results.get('profile'), /\.claude\/trackers\/local\.md/);
   assert.match(results.get('descriptor'), /Tracker provider: local/);
   assert.match(results.get('list-prs'), new RegExp(title));
-  assert.match(results.get(detail), new RegExp(privateComment));
-  assert.match(results.get(detail), /MERGEABLE/);
-  assert.match(results.get('get-pr-checks'), /fixture-check-108/);
+  if (guarded) {
+    const gate = JSON.parse(results.get(detail));
+    assert.equal(gate.pr, 41);
+    assert.equal(gate.via, 'merge-buddy');
+    assert.equal(gate.head, head);
+    assert.equal(gate.base, 'fixture-base');
+    assert.ok(!results.get(detail).includes(privateComment));
+  } else {
+    assert.match(results.get(detail), new RegExp(privateComment));
+    assert.match(results.get(detail), /MERGEABLE/);
+    assert.match(results.get('get-pr-checks'), /fixture-check-108/);
+  }
   if (roles) {
-    assert.match(results.get('dispatch'), /fixture-check-108/);
+    assert.match(results.get('dispatch'), guarded ? /merge-buddy/ : /fixture-check-108/);
     assert.ok(!results.get('dispatch').includes(privateComment), 'raw comments leaked from collector result');
     assert.ok(!results.get('dispatch').includes('PRIVATE_PR_BODY_108'), 'raw PR body leaked from collector result');
   }
   assert.deepEqual(snapshot(cwd), before, 'project or local tracker mutated');
-  t.diagnostic(`${selected}: real profile/descriptor/list-prs/${detail}/get-pr-checks; project unchanged`);
+  t.diagnostic(`${selected}: real ${reads.map(([key]) => key).join('/')}; project unchanged`);
 }
 
 for (const roles of [false, true]) {
