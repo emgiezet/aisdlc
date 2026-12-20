@@ -1,91 +1,23 @@
 #!/usr/bin/env bash
-# Agent invocations only read gates and emit requests. --finalize is operator-only:
-# a protected installation/policy, separate UID, private checkout and clean credentials.
+# One account, one native confirmation for this exact gated PR. Never read consent from stdin.
 set -uo pipefail
 
 stop() { printf '%s\n' "$1" >&2; exit 1; }
-usage() { stop 'usage: merge-gate [--finalize PROJECT] github|local PR merge|autopilot|merge-buddy [--allow-merge] [--dry-run]'; }
-readonly policy_file=/etc/aisdlc/merge-policy.json
-readonly signers_file=/etc/aisdlc/merge_signers
-readonly policy_owner=0
-readonly system_path=/usr/bin:/bin
-finalize=no project='' op_home='' op_uid='' pending='' lock='' tmp='' review_id='' merged=no
-if [ "${1:-}" = --finalize ]; then
-    finalize=yes project=${2:-}
-    [[ $project =~ ^[a-zA-Z0-9][a-zA-Z0-9_-]*$ ]] || usage
-    shift 2 || usage
-    # Do not resolve a credentialed tool through the agent's PATH.
-    export PATH="$system_path"
-    unset CDPATH
-fi
+usage() { stop 'usage: merge-gate github|local PR merge|autopilot|merge-buddy [--allow-merge] [--dry-run]'; }
 provider=${1:-} n=${2:-} entry=${3:-}
+preview=no pending='' lock='' tmp='' review_id='' merged=no
 [[ $n =~ ^[1-9][0-9]{0,9}$ ]] || usage
 shift 3 || usage
 case "$provider" in github|local) ;; *) usage ;; esac
-case "$entry:$*" in
-    merge:|autopilot:--allow-merge) ;;
-    merge:--dry-run|autopilot:--allow-merge\ --dry-run|autopilot:--dry-run|merge-buddy:--dry-run|merge-buddy:)
-        [ "$finalize" = no ] || usage ;;
-    autopilot:) printf 'merge-ready: stopped without --allow-merge\n'; exit 0 ;;
+case "$entry:$#:${1:-}:${2:-}" in
+    merge:0::|autopilot:1:--allow-merge:) ;;
+    merge:1:--dry-run:|autopilot:2:--allow-merge:--dry-run|autopilot:1:--dry-run:|merge-buddy:1:--dry-run:|merge-buddy:0::)
+        preview=yes ;;
+    autopilot:0::) printf 'merge-ready: stopped without --allow-merge\n'; exit 0 ;;
     *) usage ;;
 esac
 
-# Every ancestor must be protected too; reject symlinks, writable parents and wrong owners.
-# HOME/checkout additionally require 0700, excluding the agent even from their children.
-protected_path() {
-    local p=$1 owner=$2 info uid mode
-    [[ $p = /* && $p != *'/../'* && $p != *'/./'* && $p != */ ]] || return 1
-    while [ "$p" != / ]; do
-        [ ! -L "$p" ] && [ -e "$p" ] || return 1
-        info=$(stat -c '%u %a' "$p" 2>/dev/null) || info=$(stat -f '%u %Lp' "$p") || return 1
-        read -r uid mode <<< "$info"
-        { [ "$uid" = "$policy_owner" ] || [ "$uid" = "$owner" ]; } && (( (8#$mode & 0022) == 0 )) || return 1
-        p=${p%/*}; [ -n "$p" ] || p=/
-    done
-}
-private_dir() {
-    local info uid mode
-    [ -d "$1" ] && protected_path "$1" "$op_uid" || return 1
-    info=$(stat -c '%u %a' "$1" 2>/dev/null) || info=$(stat -f '%u %Lp' "$1") || return 1
-    read -r uid mode <<< "$info"
-    [ "$uid" = "$op_uid" ] && (( (8#$mode & 0077) == 0 ))
-}
-
-# These wrappers never inherit tokens, SSH sockets, proxies, Git config or shell startup
-# variables. The operator's private HOME is the only credential source. No PR hooks run.
-clean() {
-    /usr/bin/env -i PATH="$system_path" HOME="$op_home" GH_CONFIG_DIR="$op_home/.config/gh" \
-        XDG_CONFIG_HOME="$op_home/.config" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
-        GIT_TERMINAL_PROMPT=0 "$@"
-}
-gh() { if [ "$finalize" = yes ]; then clean gh "$@"; else command gh "$@"; fi; }
-git() {
-    if [ "$finalize" = yes ]; then
-        clean git -c core.hooksPath=/dev/null -c commit.gpgsign=false \
-            -c user.name=aisdlc-operator -c user.email=aisdlc-operator@localhost "$@"
-    else command git "$@"; fi
-}
-
-if [ "$finalize" = yes ]; then
-    protected_path "$policy_file" "$policy_owner" && [ -f "$policy_file" ] || stop 'operator policy missing or unprotected; no finalization'
-    protected_path "${BASH_SOURCE[0]}" "$policy_owner" || stop 'operator executable is not a protected installation'
-    policy=$(jq -ce --arg p "$project" 'select(.operator_uid|type=="number") |
-        select(.agent_uid|type=="number") | select(.operator_uid > 0 and .agent_uid > 0 and .operator_uid != .agent_uid) |
-        {uid:.operator_uid, agent:.agent_uid, home:.home, project:.projects[$p]} |
-        select((.home|type)=="string" and (.project|type)=="object")' "$policy_file") || stop 'invalid operator policy or unknown project'
-    op_uid=$(jq -r '.uid' <<< "$policy")
-    [ "$EUID" = "$op_uid" ] || stop 'operator-only finalization: current UID is not the protected policy operator'
-    op_home=$(jq -er '.home' <<< "$policy") || stop 'missing operator HOME'
-    root=$(jq -er '.project.checkout' <<< "$policy") || stop 'missing operator checkout'
-    [ "$(jq -r '.project.provider' <<< "$policy")" = "$provider" ] || stop 'operator policy provider mismatch'
-    expected_repo=$(jq -er '.project.repository' <<< "$policy") || stop 'missing policy repository'
-    private_dir "$op_home" && private_dir "$root" || stop 'operator HOME and checkout must be private, protected directories'
-    [ -d "$root/.git" ] && [ ! -L "$root/.git" ] || stop 'operator checkout must be a dedicated clone, not a linked worktree'
-    protected_path "$signers_file" "$policy_owner" || stop 'operator signer policy missing or unprotected'
-    cd "$root" || stop 'operator checkout unavailable'
-else
-    root=$(git rev-parse --show-toplevel) && cd "$root" || stop 'run from the project checkout'
-fi
+root=$(git rev-parse --show-toplevel) && cd "$root" || stop 'run from the project checkout'
 tracker=.aisdlc/tracker
 prs=$tracker/prs.jsonl
 case "$provider" in
@@ -96,15 +28,6 @@ case "$provider" in
         api="repos/$owner/$name/pulls/$n" ;;
     local) repo=$(pwd -P) || stop 'cannot identify local repository' ;;
 esac
-if [ "$finalize" = yes ]; then
-    [ "$repo" = "$expected_repo" ] || stop 'operator policy repository mismatch'
-    state_dir="$op_home/.aisdlc/merge/$project"
-    umask 077
-    mkdir -p "$state_dir" && protected_path "$state_dir" "$op_uid" || stop 'cannot open protected merge state'
-    lock="$state_dir/lock"
-    mkdir "$lock" 2>/dev/null || stop 'operator merge already running or stale lock; inspect before retrying'
-    pending="$state_dir/$n.pending.json"
-fi
 
 # Dismiss only the exact review created by THIS attempt, never an earlier/unrelated approval.
 # A journal survives ambiguous creation, failed dismissal and failed local squash. No retries
@@ -113,7 +36,7 @@ cleanup() {
     local rc=$? dismissed
     if [ "$merged" = no ] && [ -n "$review_id" ]; then
         dismissed=$(gh api --hostname "$host" -X PUT "$api/reviews/$review_id/dismissals" \
-            -f message='Signed squash did not complete; withdrawing only this attempt approval.' 2>/dev/null) &&
+            -f message='Squash did not complete; withdrawing only this attempt approval.' 2>/dev/null) &&
             jq -e --argjson id "$review_id" '.id == $id and .state == "DISMISSED"' <<< "$dismissed" >/dev/null &&
             rm -f "$pending" || printf 'operator recovery required: approval %s may remain; inspect %s; do not retry\n' "$review_id" "$pending" >&2
     fi
@@ -122,7 +45,6 @@ cleanup() {
     exit "$rc"
 }
 trap cleanup EXIT
-[ "$finalize" = no ] || [ ! -e "$pending" ] || stop "operator recovery required: unresolved $pending; inspect before retrying"
 
 # Bounded reads fail closed rather than treating a truncated connection as complete.
 github_pr() {
@@ -163,14 +85,8 @@ local_mergeable() (
     objects=$(git rev-parse --path-format=absolute --git-path objects) || exit 1
     scratch=$(mktemp -d) || exit 1
     trap 'rm -rf "$scratch"' EXIT
-    # clean git normally drops all caller environment; this scoped object store is deliberate.
-    if [ "$finalize" = yes ]; then
-        clean env GIT_OBJECT_DIRECTORY="$scratch" GIT_ALTERNATE_OBJECT_DIRECTORIES="$objects" \
-            git -c core.hooksPath=/dev/null merge-tree --write-tree "refs/heads/$base" "$head" >/dev/null
-    else
-        GIT_OBJECT_DIRECTORY="$scratch" GIT_ALTERNATE_OBJECT_DIRECTORIES="$objects" \
-            git merge-tree --write-tree "refs/heads/$base" "$head" >/dev/null
-    fi
+    GIT_OBJECT_DIRECTORY="$scratch" GIT_ALTERNATE_OBJECT_DIRECTORIES="$objects" \
+        git merge-tree --write-tree "refs/heads/$base" "$head" >/dev/null
 )
 qa_verdict() {
     local bodies
@@ -227,18 +143,39 @@ gates() {
         *) stop 'gate 4: no QA verdict comment yet' ;;
     esac
     request=$(jq -cn --arg repo "$repo" --arg via "$entry" --argjson pr "$n" --arg base "$base" --arg head "$head" \
-        '{action:"approve+squash",repo:$repo,pr:$pr,base:$base,head:$head,via:$via}') || stop 'cannot build signature request'
+        '{action:"approve+squash",repo:$repo,pr:$pr,base:$base,head:$head,via:$via}') || stop 'cannot build merge preview'
 }
-authorize() {
-    local sig="$state_dir/$n.sig"
-    [ -f "$sig" ] && [ ! -L "$sig" ] && printf '%s\n' "$request" | clean ssh-keygen -Y verify -f "$signers_file" \
-        -I operator -n aisdlc-merge -s "$sig" >/dev/null 2>&1 || stop "No verified consent for current request: $request"
+
+# The desktop, not the shell driving the command, collects the decision. Pass data as
+# one argument, never as markup or executable script. No terminal or model fallback.
+confirm() {
+    local prompt answer
+    [ -z "${AISDLC_HEADLESS:-}" ] || return 1
+    # Reject control characters, direction overrides and dialog escape sequences.
+    jq -e '[.repo,.base] | all(test("[[:cntrl:]\\\\\u202a-\u202e\u2066-\u2069]") | not)' <<< "$request" >/dev/null || return 1
+    printf -v prompt 'Approve and squash PR #%s?\n\nRepository: %s\nBase: %s\nHead: %s\nVia: %s' \
+        "$n" "$repo" "$base" "$head" "$entry"
+    case "$OSTYPE" in
+        linux*)
+            [ -x /usr/bin/zenity ] && [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ] || return 1
+            /usr/bin/zenity --question --no-markup --default-cancel --title='AI SDLC — confirm merge' \
+                --ok-label='Approve and squash' --cancel-label=Cancel --width=600 --text="$prompt" </dev/null ;;
+        darwin*)
+            [ -x /usr/bin/osascript ] || return 1
+            answer=$(/usr/bin/osascript - "$prompt" <<'APPLESCRIPT'
+on run argv
+    set choice to display dialog (item 1 of argv) with title "AI SDLC — confirm merge" buttons {"Cancel", "Approve and squash"} default button 1 cancel button 1
+    return button returned of choice
+end run
+APPLESCRIPT
+            ) && [ "$answer" = 'Approve and squash' ] ;;
+        *) return 1 ;;
+    esac
 }
 github_merge() {
-    local me author signed=$request message="Operator authorized squash of $head." response
+    local me author message="Operator authorized squash of $head." response
     me=$(gh api --hostname "$host" user --jq .login) && [ -n "$me" ] || stop 'cannot identify reviewer'
     author=$(jq -er '.author.login' <<< "$pr") || stop 'cannot identify author'
-    authorize
     printf '%s\n' "$request" > "$pending" || stop 'cannot journal operator attempt'
     if [ "$me" = "$author" ]; then
         gh api --hostname "$host" -X POST "repos/$owner/$name/issues/$n/comments" -f body="Self-authored PR: $message" >/dev/null || stop "approval comment failed; inspect $pending"
@@ -249,8 +186,7 @@ github_merge() {
         jq -e --arg sha "$head" '.state == "APPROVED" and .commit_id == $sha' <<< "$response" >/dev/null || stop 'approval failed'
     fi
     gates
-    [ "$signed" = "$request" ] || stop 'PR changed after approval; inspect the review and sign again'
-    authorize
+    [ "$confirmed" = "$request" ] || stop 'PR changed after approval; inspect the review and confirm again'
     response=$(gh api --hostname "$host" -X PUT "$api/merge" -f merge_method=squash -f sha="$head") &&
         jq -e '.merged == true' <<< "$response" >/dev/null || stop "squash unconfirmed; only this attempt approval will be withdrawn; inspect $pending"
     merged=yes
@@ -258,20 +194,16 @@ github_merge() {
     printf 'PR: #%s (%s/pull/%s)\n' "$n" "$repo" "$n"
 }
 local_merge() {
-    local title commit signed=$request
+    local title commit
     [ "$(git symbolic-ref -q HEAD)" = "refs/heads/$base" ] && git diff --quiet && git diff --cached --quiet ||
         stop 'check out the clean PR base before local merge'
     git merge-base --is-ancestor "$head" HEAD
     case $? in 0) stop 'head already included in base' ;; 1) ;; *) stop 'cannot compare head and base' ;; esac
     title=$(jq -er '.title' <<< "$pr") || stop 'missing PR title'
-    authorize
-    gates
-    [ "$signed" = "$request" ] || stop 'PR changed before squash; sign again'
-    authorize
     printf '%s\n' "$request" > "$pending" || stop 'cannot journal operator attempt'
     tmp=$(mktemp -d "$tracker/merge.XXXXXX") || stop 'cannot stage tracker update'
     # Record approval and merged status together AFTER a successful squash: no leftover
-    # local approval on conflict/commit failure. Never execute hooks from PR content.
+    # local approval on conflict/commit failure. Normal repository hooks still apply.
     git merge --squash "$head" >/dev/null && git commit -m "$title (#$n)" >/dev/null && commit=$(git rev-parse HEAD) ||
         stop "local squash failed; no approval recorded; inspect checkout and $pending before retrying"
     jq -nc --argjson request "$request" --arg mc "$commit" '{request:$request,mergeCommit:$mc}' > "$pending" || stop "squashed as $commit; repair journal and tracker"
@@ -285,5 +217,18 @@ local_merge() {
 }
 
 gates
-if [ "$finalize" = no ]; then printf '%s\n' "$request"; exit 0; fi
+if [ "$preview" = yes ]; then printf '%s\n' "$request"; exit 0; fi
+
+git_dir=$(git rev-parse --absolute-git-dir) || stop 'cannot locate merge state'
+state_dir="$git_dir/aisdlc-merge"
+pending="$state_dir/$n.pending.json"
+umask 077
+mkdir -p "$state_dir" || stop 'cannot open merge state'
+mkdir "$state_dir/lock" 2>/dev/null || stop 'operator merge already running or stale lock; inspect before retrying'
+lock="$state_dir/lock"
+[ ! -e "$pending" ] || stop "operator recovery required: unresolved $pending; inspect before retrying"
+confirm || stop "No verified consent for PR #$n at $head. No approval or merge. Review and merge manually on the host."
+confirmed=$request
+gates
+[ "$confirmed" = "$request" ] || stop 'PR changed during confirmation; inspect it and confirm again'
 "${provider}_merge"

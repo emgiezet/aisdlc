@@ -21,7 +21,7 @@ in Phase 2 is yours either way. Without the key, collect the same fields yoursel
 
 1. **list-prs** `open` with the profile label — retrieve number, title, labels, url for each.
 2. For each PR use only the installed read-only **check-merge** `<n> merge-buddy`. If unavailable,
-   report `unknown — run /sdlc:update`. Do not request or inspect signatures.
+   report `unknown — run /sdlc:update`. Never request confirmation.
 
 ---
 
@@ -60,8 +60,8 @@ If the bucket is empty: `No PRs are blocked.`
 
 ## Not to be confused with
 
-- **`/sdlc:merge`** — prepares a signing request after the gates above pass; only the separate
-  operator finalizer executes it. This command only reports state; it never calls `merge-pr`.
+- **`/sdlc:merge`** — asks for confirmation after the gates pass. This command only reports
+  state; it never calls `merge-pr`.
 - **`/sdlc:review-prs`** — publishes review recommendations, not QA verdicts or approvals.
 - **`/sdlc:autopilot`** — diagnoses the same signals and chains the next command. This command
   only prints; autopilot acts.

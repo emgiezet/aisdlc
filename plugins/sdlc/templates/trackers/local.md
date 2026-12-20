@@ -88,9 +88,9 @@ see Prerequisites.
 ### review-pr
 `request-changes` only: `jq -c --argjson n {n} --arg u "${AISDLC_USER:-local-user}" --arg d "$now" 'if .number==$n then .reviews+=[{by:$u,verdict:"request-changes",at:$d}]|.verdict="request-changes" else . end' $P > $P.tmp && mv $P.tmp $P` then **comment-pr**. Never approve separately.
 ### check-merge
-`"${CLAUDE_PLUGIN_ROOT}/bin/merge-gate" local {n} {entry} --dry-run` — read-only; returns a signing request or first refusal.
+`"${CLAUDE_PLUGIN_ROOT}/bin/merge-gate" local {n} {entry} --dry-run` — read-only; returns a preview or first refusal.
 ### merge-pr
-`"${CLAUDE_PLUGIN_ROOT}/bin/merge-gate" local {n} {entry}` — read-only signing request, never tracker/base writes. A separate operator UID runs protected `merge-gate --finalize {project} local {n} {entry}` in its private clean clone; SSH consent gates squash and the atomic approval/merged record. See `docs/ai-sdlc.md` Signed merge consent. No fallback.
+`"${CLAUDE_PLUGIN_ROOT}/bin/merge-gate" local {n} {entry}` — on the clean base, the operator confirms this PR and SHA in a system dialog. Record approval and merged status together after squash. Never automate the dialog or use a fallback write.
 ### get-pr-diff
 `br=$(jq -r 'select(.number=={n}).branch' $P); base=$(jq -r 'select(.number=={n}).baseRefName' $P); git diff "$base...$br"`
 ### get-pr-checks

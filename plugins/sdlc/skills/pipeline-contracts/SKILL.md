@@ -90,10 +90,10 @@ inherited from the previous chain step is kept and annotated `Lock retained — 
 Hand-off issue → PR: **claim** the PR, then **release** the issue with outcome `handed off to PR #<n>`.
 
 `APPROVED` from review is a **comment-pr** recommendation. **review-pr** only requests changes
-(comment on GitHub self-review). **check-merge** and **merge-pr** only read gates and return a
-signing request. Entry is `merge` or `autopilot --allow-merge`. Only a separate operator OS
-principal finalizes with protected `bin/merge-gate --finalize`, policy, private checkout and
-clean credentials. Signed consent alone never grants an agent write authority. No fallback.
+(comment on GitHub self-review). **check-merge** is read-only. **merge-pr** uses the installed
+`bin/merge-gate` with entry `merge` or `autopilot --allow-merge`. Only a fresh operator response
+in the system dialog authorizes approval and squash of this repository, PR, base and head SHA.
+No confirmation → stop. Never automate the dialog, supply a verdict or substitute a write.
 
 ## Decision map
 

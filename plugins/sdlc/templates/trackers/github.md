@@ -81,9 +81,9 @@ same as **assign-issue**.
 ### review-pr
 `request-changes` only. Self-authored → **comment-pr**; otherwise `gh pr review {n} --request-changes --body-file {body-file}`. Never approve separately.
 ### check-merge
-`"${CLAUDE_PLUGIN_ROOT}/bin/merge-gate" github {n} {entry} --dry-run` — read-only; returns a signing request or first refusal.
+`"${CLAUDE_PLUGIN_ROOT}/bin/merge-gate" github {n} {entry} --dry-run` — read-only; returns a preview or first refusal.
 ### merge-pr
-`"${CLAUDE_PLUGIN_ROOT}/bin/merge-gate" github {n} {entry}` — read-only signing request, never approval/merge. Only a separate operator UID may run protected `merge-gate --finalize {project} github {n} {entry}` with its own policy, checkout and credentials; see `docs/ai-sdlc.md` Signed merge consent. No fallback.
+`"${CLAUDE_PLUGIN_ROOT}/bin/merge-gate" github {n} {entry}` — the operator confirms this PR and SHA in a system dialog before approval and squash. Never automate the dialog. On refusal stop; no fallback write.
 ### get-pr-diff
 `gh pr diff {n}`
 ### get-pr-checks

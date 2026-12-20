@@ -60,17 +60,15 @@ pre_bash() {
     cmd="$(printf '%s' "$input" | jq -r '.tool_input.command // empty')"
     [ -n "$cmd" ] || exit 0
 
-    # Defence in depth only: shell text is not an authorization boundary. Privileged
-    # credentials and the local base checkout belong to another OS principal; even an
-    # obfuscated command this guard misses cannot use that principal's finalizer.
+    # Defence in depth: keep agent commands on the dialog-gated path.
+    # A shell text check cannot sandbox processes using this account's credentials.
     local normalized
     normalized=$(printf '%s' "$cmd" | tr -d "\\\\\"'" | tr '\n\r\t' '   ')
-    if grep -Eq '(^|[ /;&|()])gh([[:space:]]+[^;&|()]*)?[[:space:]]pr([[:space:]]+-[^;&|()]*)?[[:space:]]+merge([[:space:]]|$)|(^|[ /;&|()])gh([[:space:]]+[^;&|()]*)?[[:space:]]pr([[:space:]]+-[^;&|()]*)?[[:space:]]+review([[:space:]]+[^;&|()]*)?[[:space:]](--approve|-a)([[:space:]]|$)|/pulls/[0-9]+/merge([/?[:space:]]|$)|mergePullRequest|enablePullRequestAutoMerge|enqueuePullRequest|(add|submit)PullRequestReview.*APPROVE|APPROVE.*(add|submit)PullRequestReview|merge-gate[[:space:]]+--finalize([[:space:]]|$)' <<< "$normalized" ||
+    if grep -Eq '(^|[ /;&|()])gh([[:space:]]+[^;&|()]*)?[[:space:]]pr([[:space:]]+-[^;&|()]*)?[[:space:]]+merge([[:space:]]|$)|(^|[ /;&|()])gh([[:space:]]+[^;&|()]*)?[[:space:]]pr([[:space:]]+-[^;&|()]*)?[[:space:]]+review([[:space:]]+[^;&|()]*)?[[:space:]](--approve|-a)([[:space:]]|$)|/pulls/[0-9]+/merge([/?[:space:]]|$)|mergePullRequest|enablePullRequestAutoMerge|enqueuePullRequest|(add|submit)PullRequestReview.*APPROVE|APPROVE.*(add|submit)PullRequestReview' <<< "$normalized" ||
         { grep -Eq '/pulls/[0-9]+/reviews([/?[:space:]]|$)' <<< "$normalized" &&
           grep -Eq 'APPROVE|[[:space:]](-X|--method|--request)[=[:space:]]*(POST|PUT|PATCH)|[[:space:]](-f|-F|-d|--field|--raw-field|--input|--data[^[:space:]]*)([=[:space:]]|$)' <<< "$normalized"; }; then
-        deny "guard: standalone approval/merge blocked — agent commands may only request signed operator finalization.
-Use the read-only merge-gate request path. Only the separately credentialed operator principal
-may finalize through its protected installation and policy; never call an approval/merge API."
+        deny "guard: standalone approval/merge blocked — use /sdlc:merge for operator confirmation.
+Never call an approval or merge API directly or automate the system dialog."
     fi
 
     # Force push: rewrites shared history. --force-with-lease is fine.

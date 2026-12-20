@@ -86,8 +86,8 @@ comm -23 <(grep '^### ' "$repo" | sort) <(grep '^### ' "$tpl" | sort)   # local 
   approve and unguarded merge bodies with the three template operations as one change.
   `--check` only reports. For customised bodies show the diff and require explicit approval
   even under `--yes`; if declined or unsupported, mark `INCOMPLETE`, disable merge and do
-  not stamp. Verify `bin/merge-gate` is read-only except separate-UID protected `--finalize`.
-  Never provision trust, credentials or operator policy here; link Signed merge consent prerequisites.
+  not stamp. Require the current installed `bin/merge-gate` with native confirmation.
+  Never run a merge to test the setup. Link **Confirming a merge** in `docs/ai-sdlc.md`.
 - **Other operations present in both:** preserve their local adaptations.
 - **Extras only in the repo copy:** report, never delete. A provider may have operations this
   harness does not ship.
