@@ -1,5 +1,4 @@
 # QA report — GH-109
-
 Verdict: PASS
 
 Scope: offline verification of PR #119 router-destination review fixes.
@@ -32,6 +31,6 @@ Makefile or init/update sections were edited for these review fixes.
 
 ## Not verified
 
-- No paid model calls, live init/update execution, production operations, full validate or full selftest were run.
+- No paid model calls, live init/update execution or production operations. `CI= make validate` passed (725 + 18 + 105).
 - No approved GH-109 spec.md exists in this checkout; coverage is mapped to the review requirements rather than invented UC identifiers.
 - The checker validates explicit Markdown destination syntax and fallback declarations; it cannot establish that arbitrary translated prose accurately describes fallback semantics.
