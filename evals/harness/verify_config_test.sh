@@ -90,6 +90,90 @@ for value in '["operator command"]' '[]' 'null' '"operator legacy value"'; do
     cmp -s "$WORK/before.json" "$P/.aisdlc/config.json" && ok "UC-8: existing $value stays byte-identical after write" \
         || bad 'UC-8 overwrite' "$value changed"
 done
+# Exercise the exact update flow: other missing defaults, then an actual Phase 7 stamp.
+# Whole-file expected output proves that raw values (not merely their decoded JSON) survive.
+raw_case=0
+while IFS= read -r value; do
+    raw_case=$((raw_case + 1))
+    value="$(printf '%s' "$value" | sed 's/@TAB@/\	/g; s/@NL@/\
+/g')"
+    raw_body() {
+        printf '{"harness_version" : "%s", "budget":0.0100e+0,\n' "$1"
+        printf ' "decoy":{"verify":["nested"],"harness_version":"nested-old"},\n'
+        printf ' "text":"escaped \\"verify\\": [} and harness_version",\n'
+        printf ' "verify"\t: %s\n' "$value"
+    }
+    raw_body old > "$WORK/body"
+    { cat "$WORK/body"; printf '}\n'; } > "$P/.aisdlc/config.json"
+    cp "$P/.aisdlc/config.json" "$WORK/raw-before.json"
+    defaults='{"budget":5,"workers":3,"model":"operator-safe"}'
+    out="$("$HELPER" --defaults "$defaults" --stamp new "$P")"; rc=$?
+    expect "UC-8 raw $raw_case: check proposes defaults and a real stamp" \
+        '{"workers":3,"model":"operator-safe","harness_version":"new"}' "$out" "$rc"
+    cmp -s "$WORK/raw-before.json" "$P/.aisdlc/config.json" \
+        && ok "UC-8 raw $raw_case: check is byte-identical with defaults and stamp" \
+        || bad "UC-8 raw $raw_case check" 'config changed'
+    "$HELPER" --write --defaults "$defaults" "$P" >/dev/null 2>&1; rc=$?
+    { cat "$WORK/body"; printf ',"workers":3,"model":"operator-safe"}\n'; } > "$WORK/raw-expected.json"
+    [ "$rc" -eq 0 ] && cmp -s "$WORK/raw-expected.json" "$P/.aisdlc/config.json" \
+        && ok "UC-8 raw $raw_case: missing defaults preserve every original byte" \
+        || bad "UC-8 raw $raw_case defaults" "rc=$rc $(cat "$P/.aisdlc/config.json")"
+    "$HELPER" --write --stamp new "$P" >/dev/null 2>&1; rc=$?
+    { raw_body new; printf ',"workers":3,"model":"operator-safe"}\n'; } > "$WORK/raw-expected.json"
+    [ "$rc" -eq 0 ] && cmp -s "$WORK/raw-expected.json" "$P/.aisdlc/config.json" \
+        && ok "UC-8 raw $raw_case: actual stamp changes only the top-level version value" \
+        || bad "UC-8 raw $raw_case stamp" "rc=$rc $(cat "$P/.aisdlc/config.json")"
+    "$HELPER" --write --defaults "$defaults" --stamp new "$P" >/dev/null 2>&1; rc=$?
+    [ "$rc" -eq 0 ] && cmp -s "$WORK/raw-expected.json" "$P/.aisdlc/config.json" \
+        && ok "UC-8 raw $raw_case: repeated update is byte-identical" \
+        || bad "UC-8 raw $raw_case idempotence" "rc=$rc config changed"
+done <<'VALUES'
+[ "test -s README.md" ]
+[@TAB@  "printf \"quoted\"; printf '\\\\path\\n'"@TAB@]
+[@NL@    "test -s README.md",@NL@@TAB@"printf \"[]{} , : verify\"; printf '\\u263a'"@NL@  ]
+{ "verify" : [ "nested" ], "harness_version" : "not the stamp" }
+null
+[ ]
+VALUES
+unset -f raw_body
+
+# Escaped top-level keys, nested stamp values, UTF-8 and CRLF must not fool span selection.
+printf '{\r\n "harness_versio\\u006e" : {"old":[1,{"verify":"decoy"}]},\r\n "ver\\u0069fy" : [ "printf café", "printf \\"quoted\\"" ]\r\n}\r\n' > "$P/.aisdlc/config.json"
+"$HELPER" --write --stamp new "$P" >/dev/null 2>&1; rc=$?
+printf '{\r\n "harness_versio\\u006e" : "new",\r\n "ver\\u0069fy" : [ "printf café", "printf \\"quoted\\"" ]\r\n}\r\n' > "$WORK/raw-expected.json"
+[ "$rc" -eq 0 ] && cmp -s "$WORK/raw-expected.json" "$P/.aisdlc/config.json" \
+    && ok 'UC-8: decoded top-level keys locate stamp without touching escaped verify or CRLF' \
+    || bad 'UC-8 escaped keys' "rc=$rc $(cat "$P/.aisdlc/config.json")"
+
+# No trailing newline is a valid original format, including during creation of the stamp.
+printf '{"verify" : [ "echo untouched" ]}' > "$P/.aisdlc/config.json"
+"$HELPER" --write --defaults '{"workers":3}' --stamp new "$P" >/dev/null; rc=$?
+printf '{"verify" : [ "echo untouched" ],"workers":3,"harness_version":"new"}' > "$WORK/raw-expected.json"
+[ "$rc" -eq 0 ] && cmp -s "$WORK/raw-expected.json" "$P/.aisdlc/config.json" \
+    && ok 'UC-8: absent stamp and defaults preserve a config without a final newline' \
+    || bad 'UC-8 final newline' "rc=$rc $(cat "$P/.aisdlc/config.json")"
+
+# A decoy verify never suppresses derivation of the absent top-level verify.
+printf '{"nested":{"verify":["not actual"]},"text":"verify","harness_version":"old"}\n' > "$P/.aisdlc/config.json"
+"$HELPER" --write --defaults '{"workers":3}' --stamp new "$P" >/dev/null; rc=$?
+expect 'UC-8: absent top-level verify derives actual profile despite decoys and combined stamp' \
+    '{"nested":{"verify":["not actual"]},"text":"verify","harness_version":"new","workers":3,"verify":["CI= make validate"]}' \
+    "$(cat "$P/.aisdlc/config.json")" "$rc"
+
+# Reject an invented verify in defaults before any side effects or version stamping.
+cp "$P/.aisdlc/config.json" "$WORK/invalid-before.json"
+out="$("$HELPER" --write --defaults '{"verify":["invented"]}' --stamp bad "$P" 2>&1)"; rc=$?
+[ "$rc" -eq 2 ] && [[ "$out" == *'without verify'* ]] &&
+    cmp -s "$WORK/invalid-before.json" "$P/.aisdlc/config.json" \
+    && ok 'UC-8: invalid defaults cannot replace verify or stamp a failed update' \
+    || bad 'UC-8 defaults rejection' "rc=$rc $out"
+for invalid in '[]' 'null' 'broken'; do
+    out="$("$HELPER" --write --defaults "$invalid" --stamp bad "$P" 2>&1)"; rc=$?
+    [ "$rc" -eq 2 ] && cmp -s "$WORK/invalid-before.json" "$P/.aisdlc/config.json" \
+        && ok "UC-8: invalid $invalid defaults leave config and version untouched" \
+        || bad 'UC-8 malformed defaults' "rc=$rc $out"
+done
+cp "$P/.aisdlc/config.json" "$WORK/before.json"
 # A present key is independent of the profile; a missing source must fail before writing.
 rm "$P/.claude/sdlc.md"
 "$HELPER" --write "$P" >/dev/null 2>&1
@@ -99,10 +183,33 @@ printf '{}\n' > "$P/.aisdlc/config.json"
 out="$("$HELPER" --write "$P" 2>&1)"; rc=$?
 [ "$rc" -eq 2 ] && [[ "$out" == *'.claude/sdlc.md not found'* ]] && [ "$(cat "$P/.aisdlc/config.json")" = '{}' ] \
     && ok 'UC-8: missing profile fails without inventing verification commands' || bad 'UC-8 missing source' "rc=$rc $out"
+out="$("$HELPER" --write --defaults '{"workers":3}' --stamp bad "$P" 2>&1)"; rc=$?
+[ "$rc" -eq 2 ] && [ "$(cat "$P/.aisdlc/config.json")" = '{}' ] \
+    && ok 'UC-8: missing profile prevents partial defaults and version stamp' \
+    || bad 'UC-8 incomplete update' "rc=$rc $out"
 printf '[]\n' > "$P/.aisdlc/config.json"
 out="$("$HELPER" --write "$P" 2>&1)"; rc=$?
 [ "$rc" -eq 2 ] && [[ "$out" == *'not a JSON object'* ]] && [ "$(cat "$P/.aisdlc/config.json")" = '[]' ] \
     && ok 'UC-8: invalid config is not overwritten' || bad 'UC-8 invalid config' "rc=$rc $out"
+
+printf '{}\n{}\n' > "$P/.aisdlc/config.json"
+cp "$P/.aisdlc/config.json" "$WORK/multiple.json"
+out="$("$HELPER" --write --stamp bad "$P" 2>&1)"; rc=$?
+[ "$rc" -eq 2 ] && cmp -s "$WORK/multiple.json" "$P/.aisdlc/config.json" \
+    && ok 'UC-8: multiple JSON documents fail without writing or stamping' \
+    || bad 'UC-8 multiple documents' "rc=$rc $out"
+
+# New init/update config creation uses this same path, with no generic verify defaults.
+cp "$REPO_ROOT/.claude/sdlc.md" "$P/.claude/sdlc.md"
+rm "$P/.aisdlc/config.json"
+"$HELPER" --defaults '{"model":"chosen","harness_version":"initial"}' "$P" > "$WORK/new-proposal.json"; rc=$?
+[ "$rc" -eq 0 ] && [ ! -e "$P/.aisdlc/config.json" ] \
+    && ok 'UC-8: complete new-config proposal is read-only' \
+    || bad 'UC-8 new-config proposal' "rc=$rc config created"
+"$HELPER" --write --defaults '{"model":"chosen","harness_version":"initial"}' "$P" >/dev/null; rc=$?
+expect 'UC-6: sole writer creates defaults and derives verify from the actual profile' \
+    '{"model":"chosen","harness_version":"initial","verify":["CI= make validate"]}' \
+    "$(cat "$P/.aisdlc/config.json")" "$rc"
 
 # Follow the documented sandbox recipe through admission, not a paid worker run.
 make -s -C "$REPO_ROOT" sandbox SANDBOX_DIR="$WORK/sandbox" >"$WORK/sandbox.log" 2>&1; rc=$?

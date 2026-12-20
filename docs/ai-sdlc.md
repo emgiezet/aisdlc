@@ -272,9 +272,16 @@ otherwise take each stack row's Lint → Types → Tests commands in order. Sepa
 commands in a cell become separate entries. Placeholders, `none`, `—`, blanks, HTML comments
 and parenthesized annotations (including alternative local commands) are ignored. Commands
 are read, never executed. No commands produces `[]` and a warning that admission is blocked.
-`/sdlc:update` runs `bin/verify-config .` for a read-only JSON proposal, then uses `--write .`
-only after approval. An existing `verify` key yields `{}` and is left byte-identical,
-including an existing `[]`, `null` or operator-supplied value.
+Init and update use `bin/verify-config` as their only config writer, including creation.
+`--defaults '<JSON>'` proposes only absent keys; omit `verify` because only the actual profile
+may supply it. `--write` applies the proposal after approval; without it the helper is read-only.
+An existing `verify` key contributes no proposal and retains its exact raw JSON value, including
+whitespace, quotes and escapes in `[]`, `null` or operator-supplied values. This holds when
+other defaults are missing and when `--stamp '<version>'` changes the harness version.
+The writer splices only absent members and the top-level version value, never serializes the
+existing object; other operator settings stay untouched. `/sdlc:update --check` never writes.
+Phase 7 stamps only after every planned change and required authentication/label operation
+succeeds; failures, refused writes and deferred changes leave the previous version recorded.
 
 `add` normalizes comma- and whitespace-separated phase lists once before admission and
 snapshotting; tabs and newlines work too. An explicit empty list, or one emptied by `--no-pr`,
