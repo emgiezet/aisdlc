@@ -106,7 +106,8 @@ a registry was unreachable teaches nothing about the harness.
 
 `make eval-dry` checks the data offline. With `ANTHROPIC_API_KEY`, `make skill-triggers MODEL=haiku SKILL=task-router`
 pays for each example in the selected set. Claude Code sees the query in an empty project with
-only `Skill`. Compare actual calls (bare or `sdlc:`-prefixed, counted once) to `should_trigger`.
+only `Skill`. Compare calls to `should_trigger` once per case. A bare name that also belongs
+to a built-in is ambiguous unless the model explicitly calls the `sdlc:` skill too.
 
 | Expected | Called | Not called |
 |---|---|---|
@@ -115,6 +116,7 @@ only `Skill`. Compare actual calls (bare or `sdlc:`-prefixed, counted once) to `
 
 Missing or interrupted observations are **unscorable**, never passes. JSONL keeps case IDs, skill
 names, labels, outcomes and comparison metadata (model, runtime, time and digests), not transcripts.
+Keep the `.manifest.json` companion for replay: partial, duplicate or mismatched runs fail.
 
 ## When a scenario legitimately cannot pass
 

@@ -18,6 +18,8 @@ extract_observation() {
         split("\n") | map(select(test("^\\s*\\{")) | try fromjson catch null) as $events
         | [$events[] | select(.type=="system" and .subtype=="init")] as $starts
         | $starts[0] as $init
+        | (($init.skills // []) + ($init.slash_commands // [])) as $available
+        | ($plugin+":"+$skill) as $qualified
         | [$events[] | select(.type=="result")] as $results
         | [$events[] | select(.type=="assistant")] as $turns
         | [$turns[].message.content[]? | select(.type=="tool_use" and .name=="Skill") | .input.skill] as $calls
@@ -28,14 +30,17 @@ extract_observation() {
              # Claude also enumerates its own built-ins in a pristine home.
              elif [$init.plugins[]? | select(.path!="builtin" or .source!=(.name+"@builtin")) | .name] != [$plugin]
                   or any($init.tools[]; .!="Skill") then "not_isolated"
-             elif ((($init.skills // []) + ($init.slash_commands // [])) | index($plugin+":"+$skill))==null then "skill_not_loaded"
+             elif ($available | index($qualified))==null then "skill_not_loaded"
              elif ($results|length)==0 then "truncated"
              elif $results[0].subtype!="success" or $results[0].is_error!=false
                   or ($results[0].terminal_reason // "completed")!="completed" then "run_error"
              elif ($starts|length)!=1 or ($results|length)!=1 or ($turns|length)==0
                   or any($events[]; .==null) or any($turns[]; (.message.content|type)!="array" or (.message.content|length)==0)
                   or any($calls[]; type!="string" or (test("^[a-zA-Z0-9_-]+(:[a-zA-Z0-9_-]+)*$")|not))
-             then "invalid_stream" else null end)}'
+             then "invalid_stream"
+             elif ($available|index($skill))!=null and ($calls|index($skill))!=null
+                  and ($calls|index($qualified))==null then "ambiguous_skill"
+             else null end)}'
 }
 
 # Reuse the same decision rule when validating an offline replay.
@@ -46,9 +51,10 @@ SCORE='def score:
     else (if .should_trigger then "FN" else "TN" end) end;'
 
 report() {
-    local file=$1 rc
+    local file=$1
     [ -s "$file" ] || die 'no observations to classify'
-    jq -Rnr --arg file "$file" "$SCORE"'
+    [ -s "$file.manifest.json" ] || die "missing run manifest: $file.manifest.json"
+    jq -Rnr --arg file "$file" --slurpfile manifest "$file.manifest.json" "$SCORE"'
         def valid:
             keys==["case","model","observed","outcome","reason","runtime","runtime_version","set","should_trigger","skill","skills","ts"]
             and (.skill|test("^[a-z0-9-]+$")) and (.skill as $s | .case | test("^"+$s+"#[0-9]+$"))
@@ -56,18 +62,30 @@ report() {
             and (.should_trigger|type)=="boolean" and .runtime=="claude"
             and (.reason==null or (.reason|test("^[a-z_]+$"))) and .outcome==score;
         def row($name): [$name, (["TP","FP","FN","TN","unscorable"][] as $o | map(select(.outcome==$o)) | length)] | @tsv;
-        [inputs | (try fromjson catch null)
+        def invalid($message): "skill-triggers: \($file): \($message)\n" | halt_error(2);
+        ($manifest[0]) as $plan
+        | if ($manifest|length)!=1 then invalid("invalid manifest") else . end
+        | if (try ($plan.sets | type=="object" and length>0 and
+                 all(.[]; (.labels|type)=="array" and (.labels|length)>0 and all(.labels[]; type=="boolean")))
+              catch false) then . else invalid("invalid case list") end
+        | [inputs | (try fromjson catch null)
           | if (try valid catch false) then .
             else "skill-triggers: \($file):\(input_line_number) is not an observation record\n" | halt_error(2) end
         ] as $all
+        | if ($all|length)!=([$plan.sets[].labels|length]|add) then invalid("incomplete or extra observations")
+          elif ($all|unique_by(.case)|length)!=($all|length) then invalid("duplicate case")
+          elif any($all[];
+              $plan.sets[.skill] as $set |
+              (.case|split("#")[1]|tonumber) as $index |
+              .case!="\(.skill)#\($index)" or .should_trigger!=$set.labels[$index] or .set!=$set.digest
+              or .model!=$plan.model or .runtime_version!=$plan.runtime_version or .skills!=$plan.skills)
+          then invalid("case or metadata differs from manifest") else . end
         | "SKILL\tTP\tFP\tFN\tTN\tUNSCORABLE",
           ($all | group_by(.skill)[] | row(.[0].skill)), ($all | row("total")),
           "misses:", ($all[] | select(.outcome=="FP" or .outcome=="FN") | "\(.case)  \(.outcome)  observed: \(.observed|join(","))"),
           "unscorable:", ($all[] | select(.reason!=null) | "\(.case)  \(.reason)"),
           "observations: \($file)",
           (if any($all[]; .outcome!="TP" and .outcome!="TN") then "" | halt_error(1) else empty end)' < "$file"
-    rc=$?
-    return "$rc"
 }
 
 # Keep the API key out of argv and discard inherited project, plugin and tracker settings.
@@ -131,8 +149,8 @@ main() (
         done
     fi
     # Validate the entire selection before spending anything. Snapshot the rows in memory.
-    local -a cases=() hashes=()
-    local rows row seen=','
+    local -a cases=() hashes=() sets=()
+    local rows row selection seen=','
     for skill in "${selected[@]}"; do
         [[ $seen != *",$skill,"* ]] || die "duplicate skill: $skill"
         seen+="$skill,"
@@ -140,6 +158,9 @@ main() (
         [ -f "$setfile" ] || die "unknown skill: $skill"
         rows=$(jq -ce 'if type=="array" and length>0 then to_entries[] else error("empty set") end' "$setfile") || die "invalid set: $skill"
         digest=$(sha256sum < "$setfile" | cut -c1-16) || die 'cannot digest set'
+        selection=$(jq -sc --arg s "$skill" --arg digest "$digest" \
+            '{($s):{digest:$digest,labels:map(.value.should_trigger)}}' <<< "$rows") || die "cannot snapshot $skill"
+        sets+=("$selection")
         while IFS= read -r row; do
             id="$skill#$(jq -r .key <<< "$row")"
             jq -e '.value | (.should_trigger|type)=="boolean" and (.query|type)=="string" and (.query|test("^\\s*[-/]|^\\s*$|\u0000")|not)' <<< "$row" >/dev/null || die "invalid case: $id"
@@ -159,6 +180,10 @@ main() (
         out="$OUT_ROOT/$(date -u +%Y%m%dT%H%M%SZ)-$MODEL.jsonl"
     fi
     (set -C; : > "$out") || die "cannot create new output: $out"
+    # Freeze the entire selection before the first call. A valid prefix is not a run.
+    (set -C; printf '%s\n' "${sets[@]}" | jq -sc --arg model "$MODEL" --arg version "$version" \
+        --arg skills "$skills" '{model:$model,runtime_version:$version,skills:$skills,sets:add}' \
+        > "$out.manifest.json") || die "cannot create run manifest: $out.manifest.json"
     printf '%d cases × $%s cap per case ($%s combined)\n' "$count" "$BUDGET" "$(awk -v n="$count" -v b="$BUDGET" 'BEGIN {print n*b}')"
     local i
     for i in "${!cases[@]}"; do

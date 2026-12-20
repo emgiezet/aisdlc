@@ -200,10 +200,15 @@ have. Both of those were wandering, and wandering is what agent work actually co
 `make eval-dry` checks data only. With `ANTHROPIC_API_KEY`, `make skill-triggers MODEL=haiku SKILL=task-router,harness-eval`
 runs each selected repository query in a disposable Claude Code session outside CI. **This costs
 money** ($0.25 budget per case by default; omit `SKILL` for all sets). Only assistant `Skill`
-calls count, not prose or file reads. Bare names and `sdlc:` names match once; other prefixes
-stay distinct. Claude's built-ins are part of the runtime; extra external plugins or tools make
+calls count, not prose or file reads. Bare names and `sdlc:` names match once, except where
+the host advertises both (for example `code-review` and `sdlc:code-review`). In that case a
+bare call alone is `ambiguous_skill`, not a hit. Other prefixes stay distinct.
+Claude's built-ins are part of the runtime; extra external plugins or tools make
 the case unscorable. JSONL keeps case IDs, skill names, expected labels, outcomes, reasons, timestamps,
-model, runtime version and digests. Replay with `evals/harness/skill-triggers.sh --classify <file>`.
+model, runtime version and digests. Keep `<file>.manifest.json` next to `<file>`: before the
+first query it records the planned labels by set and the model, runtime version and digests.
+`evals/harness/skill-triggers.sh --classify <file>` rejects partial runs, repeated IDs and
+mismatched observations. A JSONL file alone cannot prove coverage.
 Exit 0 means all TP/TN, 1 means a miss, false activation or unscorable case, 2 means invalid input
 or setup. The script accepts `--budget <USD>`, `--timeout <seconds>` (default 120) and `--out <new-file>`.
 `node --test evals/harness/skill_triggers_host_test.mjs` checks the CLI adapter with a free loopback

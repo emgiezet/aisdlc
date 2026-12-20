@@ -24,6 +24,11 @@ score_case() {
 }
 score_case 'namespaced hit' true TP '' "$init" "$call" "$end"
 score_case 'bare name on a negative query' false FP '' "$init" "${call/sdlc:/}" "$end"
+collision=$(jq -c '.skills += ["task-router"]' <<< "$init")
+score_case 'bare hit could be a built-in' true unscorable ambiguous_skill "$collision" "${call/sdlc:/}" "$end"
+score_case 'ambiguous negative is not FP' false unscorable ambiguous_skill "$collision" "${call/sdlc:/}" "$end"
+score_case 'qualified call resolves collision' true TP '' "$collision" "${call/sdlc:/}" "$call" "$end"
+score_case 'no call despite collision' false TN '' "$collision" "$text" "$end"
 score_case 'foreign plugin does not match' true FN '' "$init" "${call/sdlc:/other:}" "$end"
 score_case 'prose and Read are not activations' true FN '' "$init" "$text" "$end"
 score_case 'observed empty set amid diagnostics' false TN '' 'CLI diagnostic' "$init" "$text" "$end"
@@ -80,7 +85,7 @@ keys='["case","model","observed","outcome","reason","runtime","runtime_version",
 if report1=$(main --model stub --skill task-router --out "$out") &&
     jq -se --argjson k "$keys" 'all(.[]; keys==$k and .runtime_version=="1.2.3") and
         map(.outcome)==["TP","TN"] and map(.observed)==[["task-router"],[]]' "$out" >/dev/null &&
-    ! grep -Eq 'PRIVATE|SECRET_NOTE' "$out" && [[ $report1 != *PRIVATE* ]]; then
+    ! grep -Eq 'PRIVATE|SECRET_NOTE' "$out" "$out.manifest.json" && [[ $report1 != *PRIVATE* ]]; then
     ok 'TP/TN pass, calls deduplicated and only observation fields retained'
 else bad 'isolated run' "$report1"; fi
 cat > "$SKILLS_DIR/harness-eval/agents/eval-set.json" <<'DATA'
@@ -116,6 +121,19 @@ for prefix in / -; do
     printf '[{"query":"%srun","should_trigger":true}]' "$prefix" > "$fixture"
     reject "reject $prefix prefix" 'task-router#0' --model stub --skill task-router
 done
+partial="$WORK/partial.jsonl"
+head -1 "$out" > "$partial"
+reject 'no evidence of planned run' 'missing run manifest' --classify "$partial"
+cp "$out.manifest.json" "$partial.manifest.json"
+reject 'interrupted after a correct prefix' 'incomplete or extra' --classify "$partial"
+head -1 "$out" >> "$partial"
+reject 'duplicate hides missing case' 'duplicate case' --classify "$partial"
+for field in model set skills runtime_version case; do
+    jq -c --arg field "$field" 'if .case=="task-router#1" then .[$field]="task-router#2" else . end' "$out" > "$partial"
+    reject "mismatched $field" 'differs from manifest' --classify "$partial"
+done
+jq -c '.should_trigger |= not | .outcome=(if .should_trigger then "FN" else "FP" end)' "$out" > "$partial"
+reject 'changed expectations' 'differs from manifest' --classify "$partial"
 printf '{"query":"PRIVATE"}\n' >> "$out"
 reject 'reject foreign record at line 3' ':3 is not an observation record' --classify "$out"
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
