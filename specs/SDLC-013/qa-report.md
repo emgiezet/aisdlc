@@ -1,11 +1,10 @@
 # QA report — SDLC-013
 Verdict: GAPS
 
-All focused offline checks passed. The installed deterministic helper closes the profile-to-config
-coverage gap without paid calls. The original spec still requests live `/sdlc:init` and
-`/sdlc:update` runs; those were not performed. The spec remains draft, and its original
-130-added-line / 7-file change budget has not been changed or waived; the requested helper
-and regression coverage exceed that budget.
+All eleven functional criteria have passing evidence. The live Codex UC-8 failure is fixed:
+existing `verify` bytes survive both defaults and version changes. The remaining gap is
+scope approval: the spec is still draft and the changes exceed its 130-added-line / 7-file
+budget. Neither the spec nor its budget was approved or waived by this run.
 
 ## Coverage
 
@@ -16,18 +15,34 @@ and regression coverage exceed that budget.
 | UC-3 | `--force` and `--no-pr` cannot bypass verification admission; `--no-pr` cannot enqueue an empty task. | PASS |
 | UC-4 | Explicit `implement,qa` queues without `verify` configuration. | PASS |
 | UC-5 | Help includes the `verify` command array and correctly says `--no-pr` retains scope-check/verify rather than stopping at QA. | PASS |
-| UC-6 | `verify_config_test.sh`: helper copied outside the project writes the actual profile's all-in-one command, not the table commands. Init instructions run this installed helper with `--write`. | PASS offline; live command not run |
-| UC-7 | Installed helper exercises table ordering, split command cells, pipelines, absent/none all-in-one field, placeholder/comment/annotation exclusion, no command execution, empty result and queue-blocking warning. | PASS offline; live handover not run |
-| UC-8 | Update's read-only proposal is derived from the actual repository profile; applying adds only the absent key. Existing command arrays, `[]`, null and legacy values remain byte-identical; missing profile and invalid root config fail without overwrite. Update instructions use proposal mode before approval and `--write` afterward. | PASS offline; live command not run |
+| UC-6 | Both clients selected `make verify` over individual lint/test commands. | PASS |
+| UC-7 | Both followed the two-stack order and skipped empty cells. With no commands they wrote `[]`, warned in Phase 4, and actual admission failed with exit 78. | PASS |
+| UC-8 | Both proposed without writing, applied the missing key and preserved the original array bytes through defaults and a real version change. Offline regressions cover multiline arrays, escapes, nested keys, CRLF and missing final newline. | PASS |
 | UC-9 | Direct issue, forced issue and pull denials preserve both claimable issues and queue; no lost-claim retry. Includes mixed-separator forced issue cases. | PASS |
 | UC-10 | Named selftest assertions: disappearing commands and a command exiting 3 persist verify FAIL and never start ship. | PASS |
 | UC-11 | Real `make sandbox` in scratch space: `verify: ["make verify"]` is outside the baseline commit; the documented `add --no-pr --plugin-dir` queues through admission with a stub runtime and retains verify. | PASS |
 
 ## Exact verification
 
-Run from the PR checkout. No full validation, full selftest, paid API, production operation,
-commit or publish operation was run in the assigned worktree. Git operations performed by the
-tests were confined to disposable fixture repositories.
+Live rerun against PR code `3bd9feff32`: OMP 19.6.1 and Codex CLI 0.177.4, both with
+`gpt-6.1-sol` at low effort. Fresh local projects, installed plugin outside each checkout,
+no production tracker. OMP used `--plugin-dir` and `/sdlc:<command>`; Codex used
+`exec --ephemeral --sandbox workspace-write` with the exact command file by path.
+
+| Scenario | OMP | Codex |
+|---|---|---|
+| `init --yes`: aggregate verification command | PASS | PASS |
+| `init --yes`: Shell lint/test, then JavaScript static/test | PASS | PASS |
+| `init --yes`: empty profile and queue warning | PASS | PASS |
+| `update --check`: missing key proposed, all input checksums unchanged | PASS | PASS |
+| `update --yes`: add missing verify and stamp | PASS | PASS |
+| `update --yes`: existing verify and changed version | PASS | PASS |
+| `update --yes`: existing verify, missing workers and changed version | PASS | PASS |
+
+In the last case, remove `workers`, set `harness_version` to `0.18.0`, and start with
+`"verify":[ "test -s README.md" ]` in a compact JSON object. Both clients added `workers: 3`,
+stamped `0.19.0` and preserved the exact bytes `[ "test -s README.md" ]`. The original
+Codex run reformatted this array onto multiple lines despite preserving its JSON value.
 
 ```bash
 bash -n plugins/sdlc/bin/aisdlc plugins/sdlc/bin/verify-config \
@@ -41,9 +56,10 @@ wc -l plugins/sdlc/commands/init.md plugins/sdlc/commands/update.md
 ```
 
 - Syntax and ShellCheck: no diagnostics.
-- Installed helper and sandbox regressions: **24 passed, 0 failed**.
-- Command budgets: init **220** lines; update **214** lines (both within 220).
-- No tests skipped. No pre-change baseline was rerun.
+- Installed helper and sandbox regressions: **65 passed, 0 failed**.
+- `CI= make validate`: 725 + 18 + 104 passed. `make eval-dry` passed.
+- Command budgets: init **220** lines; update **215** lines. Both are 220 after combining
+  PRs #113–#120 in a disposable checkout, where validation and all 65 regressions also passed.
 
 The focused queue subset used the existing selftest fixtures and the entire SDLC-013 admission
 block plus its two UC-10 cases, stopping before unrelated verify cases:
@@ -66,14 +82,12 @@ printf '\nFocused queue assertions: %d passed, %d failed\nScratch evidence: %s\n
 [ "$FAIL" -eq 0 ]
 ```
 
-Result: **37 passed, 0 failed**, plus the nested helper suite's **24 passed, 0 failed**.
-Scratch evidence from this run: `/tmp/aisdlc-013-focused.nrKSvo`.
+Earlier queue run: **37 passed, 0 failed**. The updated helper suite was rerun separately above.
 
 ## Not verified
 
-- Paid/live model execution of `/sdlc:init` and `/sdlc:update`, including the Phase 4 model-written
-  empty-configuration handover. Only their deterministic installed helper was executed.
+- Codex marketplace discovery and live hosted tracker behavior. OMP also creates its own
+  `.graymatter` cache; the read-only comparison checks the original project files.
 - Running sandbox implementation phases or the sandbox's complete `make verify`; UC-11 was
   checked through admission as requested, not by running a paid worker.
-- Real tracker/production operations. `CI= make validate` passed (725 + 18 + 104); GitHub's runner-and-fixture job passed.
 - Human spec approval or an updated change budget. Neither was modified.
