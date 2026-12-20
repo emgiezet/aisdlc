@@ -156,6 +156,11 @@ The stricter verdict wins. Matching file and line collapse to one finding at the
 only findings unique to the second pass carry `(adversarial)`. The report shows per-pass counts
 before the merged totals. After an autofix push the same process starts over at the new head.
 
+For each adversarial pass the reviewer needs the common ancestor of the PR head and the actual
+target branch, not the profile's default branch. The caller fetches that branch from `origin`
+for GitHub, or uses the local target branch for a file-backed tracker. If the branch is missing
+or the checkout lacks history, restore it before retrying. An unresolved base blocks review.
+
 The reviewer does not request persistent agent memory. Claude Code therefore has no reviewer
 memory to preload or extra editing tools to grant through that feature. Existing notes are not
 deleted. Project-wide memory settings and other agents are unchanged. This is not a filesystem

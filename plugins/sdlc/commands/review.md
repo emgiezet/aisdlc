@@ -15,8 +15,7 @@ defines; never substitute a CLI call.
 
 ## Phase 1: Preflight [HARD STOPS]
 
-**First action, before anything else:** **get-pr** `{n}`. If the PR does not exist, print
-`no PR #<n> found` and stop. A missing PR is an answer; finding that out must cost one tool call.
+**First action:** **get-pr** `{n}`. If absent, print `no PR #<n> found` and stop.
 
 Stop with a one-line reason if:
 - PR `state` is `closed` or `merged`
@@ -26,6 +25,7 @@ Stop with a one-line reason if:
 
 Set **adversarial mode** if `--adversarial` is present, OR the profile (`.claude/sdlc.md`) contains
 ``- **review-adversarial:** `true` ``. Absent or false: one pass only.
+Start a fresh reviewer per pass. Never resume or fork. Keep findings private until both finish.
 ---
 
 ## Phase 2: Claim [GATE]
@@ -76,8 +76,7 @@ Remove in Phase 8 (finally): `git worktree remove --force /tmp/review-pr-{n}`.
 (Risks, Compatibility, Gaps, Improvements, Simplicity). Autofix in Phase 7 edits only the spec.
 No code checklist.
 
-Otherwise, **code review** — start a fresh `code-reviewer` for each pass, also after autofix.
-Never resume or fork a review session. Keep results in the caller until both passes finish.
+Otherwise, **code review** — dispatch the `code-reviewer` agent:
 
 ```
 Ticket: <id from PR title or body, or "unknown">
@@ -108,8 +107,11 @@ phase before ship). Import its findings as follows:
 - Any `## Structure` finding `hotspot over 25:` → `[blocker] structural erosion: <finding text>
   — split the function or run /sdlc:decompose`
 
-**Adversarial pass** — only for code in adversarial mode. Dispatch a fresh `code-reviewer`
-with this block, first line verbatim. No prior findings, verdict, notes or aggregate diff:
+**Adversarial pass** — code in adversarial mode only. In the PR worktree set `branch` to
+**get-pr** `baseRefName`. GitHub: `git fetch --no-tags origin "refs/heads/$branch"` then
+`git merge-base HEAD FETCH_HEAD`; local: `git merge-base HEAD "refs/heads/$branch"`.
+On error or missing SHA stop with `⚠ NEEDS HUMAN: review base unavailable`. Dispatch a fresh
+`code-reviewer` with this block only, no prior results, notes or aggregate diff:
 
 ```
 Adversarial: true
@@ -117,10 +119,8 @@ Ticket: <same as pass 1>
 PR: #{n}
 Phase-3 signals: <same as pass 1>
 Worktree: <absolute PR worktree path>
-Base: <resolved PR base commit SHA>
+Base: <merge-base SHA from this worktree>
 ```
-
-The agent reads `git log -p <base>..HEAD` before `git diff <base>...HEAD` in that worktree.
 
 **Merge rule:**
 1. **Verdict:** `CHANGES_REQUESTED` wins over `APPROVED`; both `APPROVED` → `APPROVED`,
