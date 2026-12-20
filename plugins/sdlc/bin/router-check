@@ -23,22 +23,33 @@ records=$(awk -F '[|]' '
     END {
         for (i = 1; i <= rows; i++) {
             cell = dest[i]
-            # A command owns the rest of the cell: its arguments are not destinations.
-            if (match(cell, /(^|[[:space:]`(])\/[a-z][a-z0-9-]*(:[^[:space:]`)]+)?/)) {
-                cmd = substr(cell, RSTART, RLENGTH)
-                sub(/^[^\/]/, "", cmd)
-                print "command|" cmd "|" task[i]
-                continue
+            # Only a leading destination counts. Parenthesized notes are not routes;
+            # command arguments inside its code span belong to that command.
+            primary = cell
+            sub(/^run[[:space:]]+/, "", primary)
+            n = split(primary, parts, "`")
+            kind = ""; target = ""
+            if (primary ~ /^`/ && n >= 3) {
+                if (parts[2] ~ /^[^\/[:space:]][^[:space:]]*\.md$/) {
+                    kind = "file"; target = parts[2]
+                } else if (parts[2] ~ /^\/[a-z][a-z0-9-]*(:[^[:space:]]+)?([[:space:]]|$)/) {
+                    kind = "command"; target = parts[2]
+                    sub(/[[:space:]].*$/, "", target)
+                }
+                tail = substr(primary, length(parts[2]) + 3)
+                # Additional destinations outside explanatory parentheses are ambiguous.
+                gsub(/\([^()]*\)/, "", tail)
+                if (tail ~ /`[^`[:space:]]+\.md`/ ||
+                    tail ~ /(^|[[:space:]])(run[[:space:]]+)?`\/[a-z]/) kind = ""
             }
-            found = 0
-            n = split(cell, parts, "`")
-            for (j = 2; j < n; j += 2) {
-                file = parts[j]
-                if (file ~ /^\// || file !~ /\.md$/ || file ~ /[[:space:]]/) continue
-                found = 1
-                if (!seen[file]++) print "file|" file "|" task[i]
-            }
-            if (!found) print (i == rows ? "fallback" : "NO-DEST") "||" task[i]
+            if (kind == "command") print kind "|" target "|" task[i]
+            else if (kind == "file") {
+                if (!seen[target]++) print kind "|" target "|" task[i]
+            } else if (i == rows && ((task[i] == "Anything else" &&
+                        cell == "this file plus the `.claude/rules/` file for the paths you touch") ||
+                       cell ~ /[^[:space:]].*[[:space:]]+<!--[[:space:]]*router-check: fallback[[:space:]]*-->$/)) {
+                print "fallback||" task[i]
+            } else print "NO-DEST||" task[i]
         }
         if (rows) print "rows|" rows
     }

@@ -57,6 +57,11 @@ Every row names **one** destination. A row pointing at three files will be half-
 | Fallback | The final `Anything else` row | No extra file: follow the root instructions and path-scoped rules |
 
 `/sdlc:init` and `/sdlc:update` run the installed plugin's `bin/router-check` to check these targets.
+Put the backtick-quoted file or `run` command first; command arguments and parenthesized examples
+are not destinations. Two explicit destinations outside those notes fail with `NO-DEST`.
+Keep the template's final fallback label and destination, or explicitly mark a translated
+fallback explanation with `<!-- router-check: fallback -->`. The marker needs an explanation
+and the final position; an empty or arbitrary last cell is `NO-DEST`, never an implicit fallback.
 
 State the closed-world rule in the root file explicitly: *read only the files this row
 names*. Without it, models helpfully open the neighbouring playbooks.

@@ -75,6 +75,14 @@ regardless of arguments. The final `Anything else` row uses the root instruction
 rules without another playbook. `make templates TARGET=<dir>` from a harness checkout copies raw
 templates only: fill in the placeholder paths and write the rules yourself.
 
+Put the destination first: a backtick-quoted relative `.md` path or run `/sdlc:<name> <args>`.
+Command arguments and parenthesized explanatory examples are not extra destinations; two explicit
+destinations outside those notes produce `NO-DEST`. A blank, typo or prose-only last row also
+produces `NO-DEST`, not a fallback. Keep the final fallback label and destination as shipped in the
+template. For a manually translated router, end the final fallback explanation with
+`<!-- router-check: fallback -->` to declare the same root-instructions-and-path-scoped-rules
+semantics explicitly. A marker alone or on a non-final row is not a fallback.
+
 ### Tests are a net, and nets are judged by hole size
 
 Agent defects are scattered and specific rather than systematic, so **the number of behaviours

@@ -53,6 +53,56 @@ router_check_cases() (
     check "$project" 1 'MISSING  file      docs/runbook.md' 1
     sed 's|run `/sdlc:review <pr#>`||' base > "$router"
     check "$project" 1 'NO-DEST  row       Review a pull request'
+
+    # GH-109 regressions: the last position alone never makes a fallback.
+    sed 's|this file plus the `.claude/rules/` file for the paths you touch||' base > "$router"
+    check "$project" 1 'NO-DEST  row       Anything else'
+    sed 's|this file plus the `.claude/rules/` file for the paths you touch|TODO|' base > "$router"
+    check "$project" 1 'NO-DEST  row       Anything else'
+    sed 's|Anything else|Forgotten task|' base > "$router"
+    check "$project" 1 'NO-DEST  row       Forgotten task'
+    sed 's|this file plus the `.claude/rules/` file for the paths you touch|.claude/playbooks/typo.md|' base > "$router"
+    check "$project" 1 'NO-DEST  row       Anything else'
+    sed 's|this file plus the `.claude/rules/` file for the paths you touch|run `/sdlc:reveiw`|' base > "$router"
+    check "$project" 1 'UNKNOWN  command   /sdlc:reveiw'
+    awk '{print} /Anything else/ {print "| Later task | `.claude/playbooks/testing.md` |"}' base > "$router"
+    check "$project" 1 'NO-DEST  row       Anything else'
+
+    # A manually translated fallback opts in explicitly, never just by being last.
+    sed -e 's|Anything else|Other unmatched work|' \
+        -e 's|this file plus the `.claude/rules/` file for the paths you touch|Follow root instructions and path-scoped rules. <!-- router-check: fallback -->|' base > "$router"
+    check "$project" 0 'ok       fallback  (row: Other unmatched work)'
+    awk '{print} /Other unmatched work/ {print "| Later task | `.claude/playbooks/testing.md` |"}' "$router" > marked
+    cp marked "$router"
+    check "$project" 1 'NO-DEST  row       Other unmatched work'
+    sed 's|this file plus the `.claude/rules/` file for the paths you touch|<!-- router-check: fallback -->|' base > "$router"
+    check "$project" 1 'NO-DEST  row       Anything else'
+
+    # A primary file cannot be hidden by an incidental command in its explanation.
+    sed 's|`.claude/playbooks/testing.md`|`.claude/playbooks/testing.md` (for example run `/sdlc:not-a-destination`)|' base > "$router"
+    check "$project" 0 'ok       file      .claude/playbooks/testing.md'
+    mv "$project/.claude/playbooks/testing.md" held
+    check "$project" 1 'MISSING  file      .claude/playbooks/testing.md' 1
+    mv held "$project/.claude/playbooks/testing.md"
+    sed 's|`.claude/playbooks/testing.md`|`.claude/playbooks/testing.md` for examples of /sdlc:not-a-destination|' base > "$router"
+    check "$project" 0 'ok       file      .claude/playbooks/testing.md'
+    sed 's|`.claude/playbooks/testing.md`|See /sdlc:review for examples|' base > "$router"
+    check "$project" 1 'NO-DEST  row       Write or fix tests'
+    sed 's|review <pr#>|review <pr#> docs/missing.md /sdlc:not-a-destination|' base > "$router"
+    check "$project" 0 '6 commands (0 unknown)'
+    sed 's|review <pr#>|review <pr#> --instructions .claude/playbooks/missing.md|' base > "$router"
+    check "$project" 0 '6 commands (0 unknown)'
+
+    # Multiple explicit destinations are errors, not an arbitrary first match.
+    sed 's|`.claude/playbooks/testing.md`|`.claude/playbooks/testing.md` and `docs/other.md`|' base > "$router"
+    check "$project" 1 'NO-DEST  row       Write or fix tests'
+    sed 's|`.claude/playbooks/testing.md`|`.claude/playbooks/testing.md` or run `/sdlc:review`|' base > "$router"
+    check "$project" 1 'NO-DEST  row       Write or fix tests'
+    sed 's|run `/sdlc:review <pr#>`|run `/sdlc:review <pr#>` or `.claude/playbooks/testing.md`|' base > "$router"
+    check "$project" 1 'NO-DEST  row       Review a pull request'
+    sed 's|run `/sdlc:review <pr#>`|run `/sdlc:review <pr#>` or run `/sdlc:spec`|' base > "$router"
+    check "$project" 1 'NO-DEST  row       Review a pull request'
+
     printf '# Project\n' > "$router"
     check "$project" 2 'no "## Task Router" table'
     rm "$router"
