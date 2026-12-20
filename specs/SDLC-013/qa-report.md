@@ -1,5 +1,4 @@
 # QA report — SDLC-013
-
 Verdict: GAPS
 
 All focused offline checks passed. The installed deterministic helper closes the profile-to-config
@@ -76,5 +75,5 @@ Scratch evidence from this run: `/tmp/aisdlc-013-focused.nrKSvo`.
   empty-configuration handover. Only their deterministic installed helper was executed.
 - Running sandbox implementation phases or the sandbox's complete `make verify`; UC-11 was
   checked through admission as requested, not by running a paid worker.
-- Full `make validate`, full selftest, unrelated hook suites, and real tracker/production operations.
+- Real tracker/production operations. `CI= make validate` passed (725 + 18 + 104); GitHub's runner-and-fixture job passed.
 - Human spec approval or an updated change budget. Neither was modified.
