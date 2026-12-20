@@ -26,6 +26,7 @@ AGENTS := auto-qa code-reviewer sdlc-scribe
 PLAYBOOKS := api-endpoint db-change ui-feature service infra-change testing graphql-api
 TRACKERS := TEMPLATE github local
 BROWSERS := TEMPLATE playwright agent-browser
+SCRIPTS += plugins/sdlc/bin/scribe-dispatch
 VERIFY := TEMPLATE feature-TEMPLATE
 
 help: ## Show this help
@@ -153,6 +154,9 @@ validate: validate-slopguard ## Validate manifests, required files, and shell sc
 		            evals/harness/selftest.sh evals/harness/stub-claude evals/harness/stub-gh \
 		            && echo "  ✓ shellcheck clean") || \
 		echo "  – shellcheck not installed, skipped"
+	@if command -v shellcheck > /dev/null 2>&1; then \
+		shellcheck -S warning plugins/sdlc/bin/scribe-dispatch; \
+	fi
 	@evals/harness/run_test.sh
 	@if test -x plugins/sdlc/tests/run-tests; then \
 		echo "Running sdlc hook tests..."; \

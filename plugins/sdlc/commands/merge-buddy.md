@@ -14,7 +14,9 @@ Read `.claude/sdlc.md` for the **Tracker descriptor** and the profile PR label (
 
 ## Phase 1: Collect PRs
 
-Read `.aisdlc/config.json`. If it contains a `model_roles` key, dispatch `sdlc-scribe` to run
+Run `"${CLAUDE_PLUGIN_ROOT}/bin/scribe-dispatch"` from the project root (read-only).
+On error, stop. `inline` means no `model_roles` key. For `sdlc-scribe`, dispatch that agent
+synchronously (`run_in_background: false`) to run
 this phase: pass it the profile label and the fields below. It returns one row per PR — number,
 title, pipeline label, required-check states, `mergeable`, and the newest `Verdict:` token or
 `null` — and nothing else; comment threads and check payloads stay in its context. Classification

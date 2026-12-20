@@ -329,6 +329,19 @@ the dispatch that would carry it.
 `make validate` requires `plugins/sdlc/agents/sdlc-scribe.md` beside the other two agents.
 Both session-start banners list it as a read-only collector that runs only when `model_roles` is set.
 
+`merge-buddy` uses the plugin's read-only `bin/scribe-dispatch` selector: the presence of the
+`model_roles` key selects the collector; its absence selects inline reads. Missing config also
+selects inline reads, while malformed config stops collection. This changes neither the fields
+collected nor the caller's four merge gates.
+
+Run `node --test plugins/sdlc/tests/merge_buddy_dispatch_test.mjs` for a free, opt-in host check
+(requires the real `claude` CLI, Node, Bash, jq and git). A loopback synthetic controller invokes
+the installed command with and without `model_roles`, executes the descriptor reads against a
+disposable local tracker and compares project contents before and after. It checks real tool
+transport and dispatch selection, not model attention, gate judgement or instruction following.
+The host check uses the descriptor's `check-merge` reads when available, retaining `get-pr`
+compatibility for older descriptors.
+
 ```json
 {"model": "sonnet", "model_roles": {"smol": "haiku", "slow": "opus"}}
 ```
