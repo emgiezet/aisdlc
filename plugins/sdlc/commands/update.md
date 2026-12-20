@@ -128,10 +128,10 @@ If `/sdlc:init --discovery` wrote a `## Definition of Ready` block, leave it exa
 `label`, `specs_dir`, `verify`; optional `billing`, `runtime`, `model_roles`, `readiness_min`, `max_open_prs`
 (null = unlimited), `max_run_usd` (null = unlimited) and `archive_transcripts`.
 
-- Only if `verify` is absent, propose the array from **Derive `verify`** in this plugin's
-  `commands/init.md` Phase 3, using this project's `.claude/sdlc.md`. Never copy the help example.
-  Preserve any existing value, even `[]`. Report an empty list as blocking `aisdlc add` for phases
-  that include `verify`. In `--check` show the proposal without writing.
+- Run `"${CLAUDE_PLUGIN_ROOT}/bin/verify-config" .` for the missing-key proposal from this
+  project's `.claude/sdlc.md`; `{}` means preserve the existing key, even `[]`. Never copy help.
+  In `--check` show the proposal without writing. After approval, run the same helper with
+  `--write .`. Report an empty list as blocking `aisdlc add` for phases that include `verify`.
 - Add **other absent** keys with the defaults `aisdlc help` prints, except `base`, which comes from this
   repo: `git symbolic-ref --short refs/remotes/origin/HEAD` (fall back to the checked-out branch).
   Leave `runtime` absent unless already pinned, as `/sdlc:init` does; absence selects `auto`.

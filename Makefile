@@ -27,6 +27,7 @@ PLAYBOOKS := api-endpoint db-change ui-feature service infra-change testing grap
 TRACKERS := TEMPLATE github local
 BROWSERS := TEMPLATE playwright agent-browser
 VERIFY := TEMPLATE feature-TEMPLATE
+SCRIPTS += plugins/sdlc/bin/verify-config evals/harness/verify_config_test.sh
 
 help: ## Show this help
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | \
@@ -174,6 +175,9 @@ validate: validate-slopguard ## Validate manifests, required files, and shell sc
 	@grep -rl 'TODO: SDLC-' plugins/sdlc/templates/browsers/ > /dev/null 2>&1 \
 		&& (echo "  ✗ browser descriptor still has TODO bodies" && exit 1) \
 		|| echo "  ✓ browser descriptors have no TODO bodies"
+	@if command -v shellcheck > /dev/null 2>&1; then \
+		shellcheck -S warning plugins/sdlc/bin/verify-config evals/harness/verify_config_test.sh; \
+	fi
 	@echo "Checking shell scripts..."
 	@for s in $(SCRIPTS); do \
 		bash -n "$$s" || (echo "  ✗ $$s SYNTAX ERROR" && exit 1); \

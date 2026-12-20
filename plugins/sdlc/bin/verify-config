@@ -1,0 +1,95 @@
+#!/usr/bin/env bash
+# Derive only the missing verify key from the project's actual profile. No commands execute.
+# Default: read-only JSON proposal. --write: apply that proposal, preserving operator values.
+set -uo pipefail
+
+write=0
+if [ "${1:-}" = "--write" ]; then write=1; shift; fi
+[ "$#" -le 1 ] || { printf 'usage: verify-config [--write] [project]\n' >&2; exit 2; }
+project="${1:-.}"
+config="$project/.aisdlc/config.json"
+profile="$project/.claude/sdlc.md"
+fail() { printf 'verify-config: %s\n' "$1" >&2; exit 2; }
+
+if [ -f "$config" ]; then
+    jq -e 'type == "object"' "$config" >/dev/null 2>&1 || fail "$config is not a JSON object"
+    if jq -e 'has("verify")' "$config" >/dev/null; then
+        jq -e '.verify == []' "$config" >/dev/null &&
+            printf 'verify-config: verify is empty; aisdlc add refuses verification tasks until it is set\n' >&2
+        printf '{}\n'
+        exit 0
+    fi
+fi
+[ -f "$profile" ] || fail "$profile not found"
+
+# Parse the profile's Markdown, not prose elsewhere in the file. Backticks delimit commands;
+# parentheses outside code are annotations (including alternative local tool invocations).
+commands="$(awk '
+function trim(s) { sub(/^[[:space:]]+/, "", s); sub(/[[:space:]]+$/, "", s); return s }
+function keep(s, all) {
+    s=trim(s)
+    if (s == "" || tolower(s) == "none" || s == "—" || s ~ /<[^>]*>/) return
+    if (all) whole[++nw]=s; else stack[++ns]=s
+}
+function cell(s, all,    i,ch,code,depth,cmd) {
+    code=0; depth=0; cmd=""
+    for (i=1; i<=length(s); i++) {
+        ch=substr(s,i,1)
+        if (ch == "`") {
+            if (code && depth == 0) keep(cmd,all)
+            code=!code; cmd=""; continue
+        }
+        if (code) { cmd=cmd ch; continue }
+        if (ch == "(") depth++
+        if (ch == ")" && depth > 0) depth--
+    }
+}
+function row(s,    i,ch,code,n) {
+    n=1; code=0; fields[n]=""
+    for (i=1; i<=length(s); i++) {
+        ch=substr(s,i,1)
+        if (ch == "\\" && substr(s,i+1,1) == "|") { fields[n]=fields[n] "|"; i++; continue }
+        if (ch == "`") code=!code
+        if (ch == "|" && !code) { fields[++n]=""; continue }
+        fields[n]=fields[n] ch
+    }
+    # Leading | makes the first field empty: stack, paths, lint, types, tests follow.
+    for (i=4; i<=6; i++) cell(fields[i],0)
+}
+{
+    # Strip HTML comments, even across lines, before classifying fields or commands.
+    line=$0; clean=""
+    while (length(line)) {
+        if (comment) {
+            at=index(line,"-->"); if (!at) { line=""; break }
+            line=substr(line,at+3); comment=0
+        } else {
+            at=index(line,"<!--"); if (!at) { clean=clean line; break }
+            clean=clean substr(line,1,at-1); line=substr(line,at+4); comment=1
+        }
+    }
+    if (clean ~ /^## /) active=(clean ~ /^## Stacks and verification[[:space:]]*$/)
+    if (!active) next
+    if (clean ~ /^- \*\*One command that runs everything:\*\*/) cell(clean,1)
+    if (clean ~ /^\|/) row(clean)
+}
+END {
+    if (nw) { for (i=1; i<=nw; i++) print whole[i] }
+    else { for (i=1; i<=ns; i++) print stack[i] }
+}' "$profile")" || fail "cannot read $profile"
+proposal="$(printf '%s\n' "$commands" | jq -R -s '{verify: (split("\n") | map(select(length > 0)))}')" || fail 'cannot build proposal'
+if jq -e '.verify == []' <<<"$proposal" >/dev/null; then
+    printf 'verify-config: verify is empty; aisdlc add refuses verification tasks until it is set\n' >&2
+fi
+if [ "$write" -eq 1 ]; then
+    mkdir -p "$project/.aisdlc" || fail "cannot create $project/.aisdlc"
+    tmp="$(mktemp "$project/.aisdlc/.verify-config.XXXXXX")" || fail 'cannot create config temporary file'
+    trap 'rm -f "$tmp"' EXIT
+    if [ -f "$config" ]; then
+        jq --argjson proposal "$proposal" '. + $proposal' "$config" > "$tmp" || fail "cannot merge $config"
+    else
+        printf '%s\n' "$proposal" > "$tmp" || fail "cannot write $tmp"
+    fi
+    mv "$tmp" "$config" || fail "cannot write $config"
+fi
+printf '%s\n' "$proposal"

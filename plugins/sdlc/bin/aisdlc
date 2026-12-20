@@ -692,7 +692,7 @@ cmd_add() {
     # Empty means "not given on the command line" — resolve_default fills these in once the
     # repo is known, since the config file lives inside it.
     local ticket="" repo="." model="" budget="" base="" phases="" billing="" runtime=""
-    local no_pr=0 plugin_dir=0 force=0 issue_n=""
+    local no_pr=0 plugin_dir=0 force=0 issue_n="" phases_set=0
 
     while [ $# -gt 0 ]; do
         case "$1" in
@@ -700,7 +700,7 @@ cmd_add() {
             --model)      model="$2"; shift 2 ;;
             --budget)     budget="$2"; shift 2 ;;
             --base)       base="$2"; shift 2 ;;
-            --phase|--phases) phases="$(printf '%s' "$2" | tr ',' ' ')"; shift 2 ;;
+            --phase|--phases) phases="$2"; phases_set=1; shift 2 ;;
             --no-pr)      no_pr=1; shift ;;
             --plugin-dir) plugin_dir=1; shift ;;
             --force)      force=1; shift ;;
@@ -715,14 +715,26 @@ cmd_add() {
     # --issue sets the ticket (GH-<n>) and uses ISSUE_PHASES by default.
     if [ -n "$issue_n" ]; then
         ticket="GH-${issue_n}"
-        [ -n "$phases" ] || phases="$ISSUE_PHASES"
+        [ "$phases_set" -eq 1 ] || phases="$ISSUE_PHASES"
     fi
 
     [ -n "$ticket" ] || die "usage: aisdlc add <TICKET> [--repo .] [--model sonnet] [--budget 5] [--runtime auto|claude|omp]"
 
     repo="$(resolve_repo "$repo")"
-    [ -n "$phases" ] || phases="$ALL_PHASES"
-    # --no-pr only removes ship and review. Reject before claims, readiness scoring or queue writes.
+    [ "$phases_set" -eq 1 ] || [ -n "$phases" ] || phases="$ALL_PHASES"
+    # Canonicalize once: admission, model snapshots and workers must see identical tokens.
+    phases="$(printf '%s' "$phases" | tr ',[:space:]' ' ' | awk '{$1=$1; print}')"
+    [ -n "$phases" ] || die "--phases must name at least one phase" "$EX_CONFIG"
+    # --no-pr removes both ship and review, never verify.
+    if [ "$no_pr" -eq 1 ]; then
+        local p="" ph
+        for ph in $phases; do
+            case "$ph" in ship|review) ;; *) p="${p:+$p }$ph" ;; esac
+        done
+        phases="$p"
+        [ -n "$phases" ] || die "--no-pr leaves no phases to run" "$EX_CONFIG"
+    fi
+    # Reject before claims, readiness scoring or queue writes.
     if [[ " $phases " == *" verify "* ]]; then
         jq -e '.verify | type == "array" and length > 0 and all(type == "string" and test("\\S"))' \
             "$(state_dir "$repo")/config.json" >/dev/null 2>&1 \
@@ -792,15 +804,6 @@ cmd_add() {
                 fi
             fi
         fi
-    fi
-
-    # --no-pr removes both ship and review.
-    if [ "$no_pr" -eq 1 ]; then
-        local p="" ph
-        for ph in $phases; do
-            case "$ph" in ship|review) ;; *) p="${p:+$p }$ph" ;; esac
-        done
-        phases="$p"
     fi
 
     local id slug is_issue_flag
@@ -3654,7 +3657,7 @@ aisdlc $VERSION — fire-and-forget queue for the AI SDLC pipeline
       --base <ref>      branch off this ref (default: origin/master, then origin/main)
       --phase <list>    subset of phases (default: all; see phases below)
       --issue <n>       queue issue #<n> as GH-<n>; claims it; phases: $ISSUE_PHASES
-      --no-pr           stop after qa; strips ship and review; diff and QA report saved
+      --no-pr           keep scope-check and verify; strip ship and review; save diff and QA report
       --plugin-dir      load the plugin from this checkout (repos without it installed)
       --force           queue despite a draft spec, open questions, or unmet depends-on (run-time depends-on gate is never bypassed)
 

@@ -148,10 +148,10 @@ Router near the top, and leave the rest alone.
   Set `readiness_min`, `max_open_prs`, `max_run_usd` to `null` (disabled). Preserve operator values.
   `billing`: `subscription` for Claude Pro/Max (no spend cap, `cost_usd: null`), otherwise `api`.
   Omit `runtime` (auto: omp then claude) unless pinning one. `"archive_transcripts": "off"` opts out.
-  **Derive `verify`** from `.claude/sdlc.md`: use `One command that runs everything` as a one-item
-  JSON array unless absent or `none`. Otherwise collect executable commands row by row from
-  `Stacks and verification`, Lint → Types → Tests, one string per command. Skip `—`, `none`,
-  blanks and placeholders. No commands → `"verify": []`; report the queue block in Phase 4.
+  **Derive `verify`** after writing `.claude/sdlc.md`: run
+  `"${CLAUDE_PLUGIN_ROOT}/bin/verify-config" --write .` to add the missing key from that profile.
+  It prefers the all-in-one command, otherwise each stack's Lint → Types → Tests commands.
+  Existing keys stay untouched. An empty array blocks the queue; report it in Phase 4.
 - `specs/.gitkeep` and `specs/briefs/.gitkeep` — so both directories exist before the first artefact.
 - `.gitignore` — append `.aisdlc/` if absent (runner state and the `local` tracker; never committed).
 - Labels (`github` only): **ensure-labels** with the profile's PR label, the four pipeline labels,

@@ -266,6 +266,22 @@ Where overrides exist, precedence is CLI flag > `.aisdlc/config.json` > environm
 | max open PRs | `max_open_prs` | `AISDLC_MAX_OPEN_PRS` | *(null — unlimited)* | Stop popping tasks when open PRs ≥ N; fail-closed on count error |
 | max run spend | `max_run_usd` | `AISDLC_MAX_RUN_USD` | *(null — unlimited)* | Stop popping tasks once run-wide API spend ≥ $X; all-subscription queues warn and ignore |
 
+`/sdlc:init` runs the installed `bin/verify-config --write .` after writing the profile.
+The helper derives `verify` from `.claude/sdlc.md`: prefer **One command that runs everything**;
+otherwise take each stack row's Lint → Types → Tests commands in order. Separate backticked
+commands in a cell become separate entries. Placeholders, `none`, `—`, blanks, HTML comments
+and parenthesized annotations (including alternative local commands) are ignored. Commands
+are read, never executed. No commands produces `[]` and a warning that admission is blocked.
+`/sdlc:update` runs `bin/verify-config .` for a read-only JSON proposal, then uses `--write .`
+only after approval. An existing `verify` key yields `{}` and is left byte-identical,
+including an existing `[]`, `null` or operator-supplied value.
+
+`add` normalizes comma- and whitespace-separated phase lists once before admission and
+snapshotting; tabs and newlines work too. An explicit empty list, or one emptied by `--no-pr`,
+is refused. `--no-pr` removes ship and review, not scope-check or verify. Invalid verification
+configuration exits **78** before claims, readiness scoring or queue writes. `pull` stops on
+78 rather than retrying another issue; the fleet loop operator must fix the config.
+
 ### Run-admission caps
 
 `--max-open-prs N` and `--max-run-usd X` are checked, under one admission lock, before every

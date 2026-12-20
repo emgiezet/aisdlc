@@ -1259,7 +1259,26 @@ verify_refusal 'UC-1 before readiness' add SBX-1 --runtime omp --phase qa,verify
 verify_refusal 'UC-3 force' add SBX-1 --force
 verify_refusal 'UC-3 no PR' add SBX-1 --no-pr
 verify_refusal 'UC-9 issue' add --issue 1
+verify_refusal 'UC-9 forced issue' add --issue 1 --force
 verify_refusal 'UC-9 pull' pull
+for phase_input in $'qa\tverify' $'qa\nverify' $' \tqa, \nverify , '; do
+    verify_refusal 'UC-1 whitespace phases' add SBX-1 --phases "$phase_input"
+    verify_refusal 'UC-3 whitespace no PR' add SBX-1 --phases "$phase_input" --no-pr
+    verify_refusal 'UC-9 whitespace forced issue' add --issue 1 --force --phases "$phase_input"
+done
+# Empty explicit lists must not become an admission bypass or a no-op task.
+for phase_input in '' $', \t\n,'; do
+    out="$("$AISDLC" add SBX-1 --repo "$R" --phases "$phase_input" 2>&1)"; rc=$?
+    [ "$rc" -eq 78 ] && [[ "$out" == *'at least one phase'* ]] &&
+        cmp -s "$R/.aisdlc/queue.jsonl" <(printf 'existing-task\n') &&
+        [ -z "$(task_field "$R" .id)" ] \
+        && ok "SDLC-013 UC-1: empty phase list rejected before enqueue" \
+        || bad "SDLC-013 empty phases" "rc=$rc out=$out"
+done
+out="$("$AISDLC" add SBX-1 --repo "$R" --phases ship,review --no-pr 2>&1)"; rc=$?
+[ "$rc" -eq 78 ] && [[ "$out" == *'no phases'* ]] && [ -z "$(task_field "$R" .id)" ] \
+    && ok "SDLC-013 UC-3: no PR cannot leave an empty task" \
+    || bad "SDLC-013 empty no PR" "rc=$rc out=$out"
 printf '{}\n' > "$R/.aisdlc/config.json"
 "$AISDLC" add SBX-1 --repo "$R" --phases implement,qa >/dev/null 2>&1 &&
     [ "$(task_field "$R" '.phases | join(",")')" = "implement,qa" ] \
@@ -1274,6 +1293,25 @@ printf '{"verify":["true"]}\n' > "$R/.aisdlc/config.json"
 grep -Eq '"verify":[[:space:]]*\[[[:space:]]*"[^"]+"' <<<"$HELP_OUT" \
     && ok "SDLC-013 UC-5: help shows a verify command array" \
     || bad "SDLC-013 UC-5" "missing verify example"
+grep -q -- '--no-pr.*scope-check and verify.*strip ship and review' <<<"$HELP_OUT" \
+    && ok "SDLC-013 UC-5: no PR help names the gates it keeps" \
+    || bad "SDLC-013 no PR help" "incorrect stopping point"
+
+# Exercise canonical snapshots and the real worker, not just admission's membership test.
+R="$WORK/verify-whitespace"; fresh_repo "$R"
+printf '{"verify":["true"],"model_roles":{"default":"stub-model"}}\n' > "$R/.aisdlc/config.json"
+"$AISDLC" add SBX-1 --repo "$R" --phases $' \timplement, \nqa\tverify,ship review ' --no-pr >/dev/null 2>&1 &&
+    [ "$(task_field "$R" '.phases | join(",")')" = "implement,qa,verify" ] &&
+    [ "$(task_field "$R" '.models | keys | sort | join(",")')" = "implement,qa,verify" ] \
+    && ok "SDLC-013 UC-2: normalized phases and model snapshots agree" \
+    || bad "SDLC-013 phase snapshot" "wrong phases or model keys"
+"$AISDLC" run --repo "$R" --once >/dev/null 2>&1
+[ "$(task_field "$R" .status)" = "done" ] &&
+    [ "$(task_field "$R" '.phase_log | map(.name) | join(",")')" = "implement,qa,verify" ] \
+    && ok "SDLC-013 UC-2: worker executes every normalized phase" \
+    || bad "SDLC-013 phase worker" "$(task_field "$R" .error)"
+"$HARNESS_DIR/verify_config_test.sh" && ok "SDLC-013 UC-6 through UC-8 and UC-11: installed helper and sandbox" \
+    || bad "SDLC-013 profile/sandbox" "focused helper tests failed"
 
 # SDLC-013 UC-10: config can change between add and run.
 printf '\nverify is the last gate before ship, and it reads git, not reports\n'
@@ -1287,18 +1325,18 @@ verify_case() {  # <name> <stub mode> <config json> — expects FAIL and no ship
     D="$(ls -d "$R"/.aisdlc/tasks/*/ | head -1)"
 }
 verify_case unconfigured ok '{}'
-[ "$(task_field "$R" .verify_verdict)" = "FAIL" ] && ok "no verify commands is a FAIL, not a skip" \
+[ "$(task_field "$R" .verify_verdict)" = "FAIL" ] && ok "SDLC-013 UC-10: removed commands record FAIL, not a skip" \
     || bad "verify" "verdict is $(task_field "$R" .verify_verdict) with nothing configured"
-[ ! -f "$D/ship.log" ] && ok "ship never ran" || bad "verify" "it shipped without a verify PASS"
+[ ! -f "$D/ship.log" ] && ok "SDLC-013 UC-10: ship never starts after commands disappear" || bad "verify" "it shipped without a verify PASS"
 case "$(task_field "$R" .error)" in *verify*configured*) ok "the error says what to configure" ;;
     *) bad "verify" "error is $(task_field "$R" .error)" ;; esac
 
 verify_case redcommand ok '{"verify":["true","exit 3"]}'
-[ "$(task_field "$R" .verify_verdict)" = "FAIL" ] && ok "a failing verification command fails verify" \
+[ "$(task_field "$R" .verify_verdict)" = "FAIL" ] && ok "SDLC-013 UC-10: a nonzero command records FAIL" \
     || bad "verify" "verdict is $(task_field "$R" .verify_verdict)"
 grep -q 'exit 3.*exited 3\|`exit 3` exited 3' <<< "$(task_field "$R" .verify_failures)" \
     && ok "the failure names the command" || bad "verify" "failures: $(task_field "$R" .verify_failures)"
-[ ! -f "$D/ship.log" ] && ok "ship never ran" || bad "verify" "shipped past a red command"
+[ ! -f "$D/ship.log" ] && ok "SDLC-013 UC-10: ship never starts after a nonzero command" || bad "verify" "shipped past a red command"
 
 verify_case nouc nouc ''
 [ "$(task_field "$R" .verify_verdict)" = "FAIL" ] && ok "a UC with no test naming it fails verify" \
