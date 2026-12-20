@@ -60,8 +60,8 @@ If the bucket is empty: `No PRs are blocked.`
 
 ## Not to be confused with
 
-- **`/sdlc:merge`** — interactive command that executes the merge after the gates above pass.
-  This command only reports state; it never calls `merge-pr`.
+- **`/sdlc:merge`** — prepares a signing request after the gates above pass; only the separate
+  operator finalizer executes it. This command only reports state; it never calls `merge-pr`.
 - **`/sdlc:review-prs`** — publishes review recommendations, not QA verdicts or approvals.
 - **`/sdlc:autopilot`** — diagnoses the same signals and chains the next command. This command
   only prints; autopilot acts.

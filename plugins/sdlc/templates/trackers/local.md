@@ -90,7 +90,7 @@ see Prerequisites.
 ### check-merge
 `"${CLAUDE_PLUGIN_ROOT}/bin/merge-gate" local {n} {entry} --dry-run` — read-only; returns a signing request or first refusal.
 ### merge-pr
-`"${CLAUDE_PLUGIN_ROOT}/bin/merge-gate" local {n} {entry}` — only `merge` or `autopilot --allow-merge`; verifies SSH consent before approval and squash on the clean base. No fallback.
+`"${CLAUDE_PLUGIN_ROOT}/bin/merge-gate" local {n} {entry}` — read-only signing request, never tracker/base writes. A separate operator UID runs protected `merge-gate --finalize {project} local {n} {entry}` in its private clean clone; SSH consent gates squash and the atomic approval/merged record. See `docs/ai-sdlc.md` Signed merge consent. No fallback.
 ### get-pr-diff
 `br=$(jq -r 'select(.number=={n}).branch' $P); base=$(jq -r 'select(.number=={n}).baseRefName' $P); git diff "$base...$br"`
 ### get-pr-checks

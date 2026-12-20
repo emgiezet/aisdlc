@@ -471,38 +471,118 @@ Not a temporary list — these are the parts where being accountable is the job:
 - Hard-to-reverse calls: schema shape, contract breaks, IAM, anything touching money or PII.
 - Applying infrastructure. Agents produce the plan; a person runs the apply.
 - Merging. Automated `APPROVED` is a comment and `merge-ready` is a recommendation.
-  Only signed operator consent permits approval and squash. The queue never merges.
+  Agents only request signed finalization; a separate operator OS principal approves and
+  squashes with its own clean credentials. The queue never merges.
 - Evidence. Nothing a synthetic panel says, and nothing tagged `[ASSUMPTION]`, counts as evidence
   in a brief; only a person can gather what does.
 
 ### Signed merge consent
 
-Run `/sdlc:update` on existing projects. Replace the legacy `review-pr` and `merge-pr`
-operations together with `check-merge`. Do not use the old commands to finish a refused merge.
+Run `/sdlc:update` on existing projects. Replace `review-pr`, `check-merge` and `merge-pr`
+together. Both merge operations now **only read gates and emit a signing request**, even if a
+signature is present. `/sdlc:merge` and `/sdlc:autopilot --allow-merge` stop at that request;
+neither invokes a privileged executable. A signature is consent, not credential isolation.
+The pre-bash guard also denies obvious standalone approvals/merges (CLI and REST/GraphQL),
+but shell matching is defence in depth, never the security boundary.
 
-On the execution host, an administrator installs the **public** key in the OpenSSH
-allowed-signers file `/etc/aisdlc/merge_signers`, with a line like
-`operator namespaces="aisdlc-merge" ssh-ed25519 <public-key-base64>`. Protect that file,
-the installed helper and its executable search path from the agent. Keep the private key
-on a separate operator device, not in an agent-accessible SSH agent. If you cannot establish
-that boundary, leave signing unconfigured and use the host's manual review and merge UI.
+**Administrator prerequisites — configure outside all agent sessions; nothing is provisioned
+by `/sdlc:init`, `/sdlc:update` or the helper:**
 
-1. Mark the PR ready for review. From the project root, run the installed helper:
-   `"$CLAUDE_PLUGIN_ROOT/bin/merge-gate" github 42 merge --dry-run`. Use `local` for the
-   file tracker (Git with `merge-tree --write-tree`, clean base checked out for the squash).
-   For `/sdlc:autopilot 42 --allow-merge`, use `autopilot --allow-merge` instead of `merge`.
-   The four gates must pass. Save the single JSON line, including its final newline, as `request`.
-2. **Outside the agent**, independently check the repository URL (absolute checkout path for
-   local), PR, target branch, full head SHA, entry and `approve+squash` action against the PR.
-   Only then run `ssh-keygen -Y sign -f /path/to/operator-key -n aisdlc-merge request`.
-3. Place `request.sig` at `.aisdlc/merge/42.sig` in the project (create the directory first).
-   Run `/sdlc:merge 42` or the matching flagged autopilot command. Both check the gates and
-   signature again before squash. A changed head requires a fresh signature. A failed squash
-   can leave an approval; inspect it before retrying. GitHub self-review posts a comment instead.
+1. Create a dedicated non-root operator OS account and a different agent account. The agent
+   must have no sudo/su route, privileged container group, shared login, writable executable
+   path or access to the operator's session, SSH agent, credentials, policy or private checkout.
+   Remove approval/merge-capable tokens from the agent environment, home, keychains and Git
+   credential helpers. For GitHub, give its credential only repository/PR **read** access
+   (issue-label/comment access may be separate); PR publication/review writes require a
+   separately controlled publisher, not a broad token left in the agent. Without this
+   prerequisite, arbitrary programs can bypass any hook: signed mode is **not deployed**.
+2. Install a reviewed copy of `plugins/sdlc/bin/merge-gate`, not a PR/worktree copy, at e.g.
+   `/opt/aisdlc/merge-gate`. The executable, `/etc/aisdlc/merge-policy.json`,
+   `/etc/aisdlc/merge_signers` and every ancestor must be root-owned, non-symlink and not
+   group/other-writable (directories 0755, files 0644, executable 0755). Install trusted system
+   `bash`, `git`, `jq`, `gh` (GitHub only) and OpenSSH in `/usr/bin` or `/bin`.
+3. Make `/var/lib/aisdlc-operator` and each dedicated checkout operator-owned **0700**; their
+   ancestors must be root/operator-owned, non-symlink and not group/other-writable. Use real
+   clones with a `.git` directory, not linked agent worktrees, shared Git directories or
+   symlinked object/credential stores. The operator, never an agent, fetches/updates the clone.
+   GitHub credentials live only in that account's `.config/gh`; remove shared credential
+   helpers. Local base refs, Git config and authoritative tracker live in the private clone.
+   Transfer proposed refs/tracker data through an operator-reviewed snapshot, not an
+   agent-writable canonical tracker. Do not execute code from the proposed PR.
+4. Write this policy with real numeric UIDs (`id -u <account>`) and canonical absolute paths;
+   project ids contain only letters, digits, `_` and `-`. A GitHub project uses the exact URL
+   reported by `gh repo view --json url --jq .url`. A local project uses its private checkout
+   path for **both** `checkout` and `repository`:
+   ```json
+   {
+     "operator_uid": 2001,
+     "agent_uid": 2002,
+     "home": "/var/lib/aisdlc-operator",
+     "projects": {
+       "app": {
+         "provider": "github",
+         "checkout": "/srv/aisdlc-operator/app",
+         "repository": "https://github.com/<OWNER>/<REPO>"
+       }
+     }
+   }
+   ```
+   The helper rejects an absent/unprotected policy, a different current UID, identical
+   operator/agent UIDs, an unprotected executable or a nonprivate home/checkout. A different
+   project/provider/repository cannot be selected by agent input. No environment override
+   changes these trust anchors. It runs privileged Git/GitHub/OpenSSH children with a clean
+   environment and fixed system PATH: no inherited tokens, SSH sockets, proxies, Git config
+   injection or PR hooks. Start it from the operator's clean login, never an agent terminal.
+5. Put only the operator's **public** signing key in `/etc/aisdlc/merge_signers`:
+   `operator namespaces="aisdlc-merge" ssh-ed25519 <public-key-base64>`. Keep the private key on
+   a separate device, not on the agent/execution host. On GitHub keep branch protection,
+   prohibit agent bypass, require checks and restrict review dismissal to the operator's
+   identity/team. Its credential needs read/check access, PR approval/merge rights and the
+   ability to dismiss its own new review if finalization fails. A self-authored PR gets an
+   explanatory comment, not a fake approval; required independent reviews still apply.
 
-A signature authorizes retries for that exact request while the signer is trusted. Remove the
-signature after use; remove the signer from the host file to revoke trust. This protects the
-shipped workflow, not other programs with their own write credentials. Keep branch protection on.
+**Per merge (no paid model call):**
+
+1. Run `/sdlc:merge 42` or `/sdlc:autopilot 42 --allow-merge` to get an advisory request after
+   all four gates. `--dry-run`, unflagged autopilot and merge-buddy remain read-only.
+   GitHub QA reads fail closed if the last-100-comments connection has earlier pages.
+   Only a comment whose first nonblank line is `# QA report — <TICKET>` and next nonblank
+   line is its `Verdict: PASS`/`Verdict: GAPS` counts; quoted/example/stray verdicts do not.
+2. In the **operator's private checkout**, regenerate the request with
+   `/opt/aisdlc/merge-gate github 42 merge --dry-run`. Use `local` for the file tracker and
+   `autopilot --allow-merge` for that entry. A local request binds the operator checkout's
+   absolute path, not the agent checkout. Independently inspect repository, PR, base, full
+   head SHA, entry and `approve+squash`. Save the exact JSON line plus newline as `request`.
+3. On the separate signing device, run
+   `ssh-keygen -Y sign -f /path/to/operator-key -n aisdlc-merge request`. The operator installs
+   `request.sig` as `/var/lib/aisdlc-operator/.aisdlc/merge/app/42.sig` (private parent
+   directories 0700, signature 0600). Agent-checkout `.aisdlc/merge/*.sig` files are ignored.
+4. From a trusted operator login (no agent-accessible session), invoke exactly:
+   ```sh
+   /usr/bin/env -i PATH=/usr/bin:/bin /bin/bash --noprofile --norc /opt/aisdlc/merge-gate --finalize app github 42 merge
+   ```
+   Use the same provider/entry as the signed request. The finalizer selects the checkout
+   from protected policy, rechecks all gates and verifies consent before approval and again
+   before a head-pinned squash. A moved head needs new consent. Only its confirmed success
+   prints `PR: #42 (...)`. The agent can later read back `MERGED`; a request is never success.
+   Local Git needs `merge-tree --write-tree`; it squashes on a clean base and records approval
+   and merged status together **after** the commit succeeds, with Git hooks disabled.
+
+**Failure and recovery:** finalization is serialized by a private per-project `lock` directory.
+`<operator-home>/.aisdlc/merge/<project>/<pr>.pending.json` records an in-flight attempt. A failed
+GitHub squash/recheck withdraws **only the returned review id created in that attempt**, never
+another approval. If creation was ambiguous, dismissal failed, the process was killed, or a
+local squash/record update failed, the journal remains and another finalization refuses.
+An operator must inspect that journal, the exact review/remote merge state and the local
+HEAD/index/tracker. Dismiss only the recorded review (or independently identify the ambiguous
+new review), repair any completed local commit's tracker, and restore/finish an incomplete
+squash before removing the journal/stale lock. Do not automatically retry, dismiss all reviews
+or roll back unrelated work. A self-review comment may remain but grants no approval.
+
+Remove used signatures; removing a signer revokes future attempts. Consent can otherwise be
+reused only for that exact request while its signer is trusted. If any prerequisite cannot be
+established, leave finalization unconfigured and merge manually in the host UI. Offline tests
+relocate trust anchors; they do not prove a real deployment's account or token isolation.
 `/sdlc:merge-buddy` reports readiness without reading signatures or changing the tracker.
 
 ## Host support

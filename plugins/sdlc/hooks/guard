@@ -2,7 +2,7 @@
 # guard — enforces the dense-testing non-negotiables and blocks irreversible git commands.
 #
 # Usage (from hooks.json, via run-hook.cmd):
-#   guard pre-bash   — PreToolUse on Bash: deny force pushes, --no-verify, dangerous rm
+#   guard pre-bash   — deny standalone approval/merge, force pushes, --no-verify, dangerous rm
 #   guard pre-write  — PreToolUse on Write/Edit/MultiEdit/NotebookEdit: while a decision map
 #                      holds .aisdlc/planning-mode, deny writes outside its allow: prefixes.
 #   guard stop       — Stop: deny finishing a session that deleted or skipped tests
@@ -59,6 +59,19 @@ pre_bash() {
     fi
     cmd="$(printf '%s' "$input" | jq -r '.tool_input.command // empty')"
     [ -n "$cmd" ] || exit 0
+
+    # Defence in depth only: shell text is not an authorization boundary. Privileged
+    # credentials and the local base checkout belong to another OS principal; even an
+    # obfuscated command this guard misses cannot use that principal's finalizer.
+    local normalized
+    normalized=$(printf '%s' "$cmd" | tr -d "\\\\\"'" | tr '\n\r\t' '   ')
+    if grep -Eq '(^|[ /;&|()])gh([[:space:]]+[^;&|()]*)?[[:space:]]pr([[:space:]]+-[^;&|()]*)?[[:space:]]+merge([[:space:]]|$)|(^|[ /;&|()])gh([[:space:]]+[^;&|()]*)?[[:space:]]pr([[:space:]]+-[^;&|()]*)?[[:space:]]+review([[:space:]]+[^;&|()]*)?[[:space:]](--approve|-a)([[:space:]]|$)|/pulls/[0-9]+/merge([/?[:space:]]|$)|mergePullRequest|enablePullRequestAutoMerge|enqueuePullRequest|(add|submit)PullRequestReview.*APPROVE|APPROVE.*(add|submit)PullRequestReview|merge-gate[[:space:]]+--finalize([[:space:]]|$)' <<< "$normalized" ||
+        { grep -Eq '/pulls/[0-9]+/reviews([/?[:space:]]|$)' <<< "$normalized" &&
+          grep -Eq 'APPROVE|[[:space:]](-X|--method|--request)[=[:space:]]*(POST|PUT|PATCH)|[[:space:]](-f|-F|-d|--field|--raw-field|--input|--data[^[:space:]]*)([=[:space:]]|$)' <<< "$normalized"; }; then
+        deny "guard: standalone approval/merge blocked — agent commands may only request signed operator finalization.
+Use the read-only merge-gate request path. Only the separately credentialed operator principal
+may finalize through its protected installation and policy; never call an approval/merge API."
+    fi
 
     # Force push: rewrites shared history. --force-with-lease is fine.
     if printf '%s' "$cmd" | grep -Eq 'git[[:space:]]+push([[:space:]]+[^|;&]*)?[[:space:]](--force([[:space:]]|$)|-f([[:space:]]|$))'; then

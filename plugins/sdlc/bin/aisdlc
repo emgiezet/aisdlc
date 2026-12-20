@@ -525,7 +525,13 @@ tracker_local_pr_release() {
     [ -f "$prs_file" ] || return 0
     local tmp="${prs_file}.tmp.$$"
     jq -c --argjson n "$n" --arg v "$outcome" \
-        'if .number == $n then .assignees = [] | .labels = (.labels - ["in-progress"]) | (if $v == "CHANGES_REQUESTED" then .reviews += [{by:"aisdlc",verdict:$v}] else . end) else . end' \
+        'if .number == $n then .assignees = [] | .labels = (.labels - ["in-progress"]) |
+          (if $v == "blocked; needs human" or $v == "CHANGES_REQUESTED" then
+             .labels = ((.labels - ["review","changes-requested","merge-ready","blocked"]) +
+               [if $v == "CHANGES_REQUESTED" then "changes-requested" else "blocked" end])
+           else . end) |
+          (if $v == "CHANGES_REQUESTED" then .reviews += [{by:"aisdlc",verdict:$v}] else . end)
+         else . end' \
         "$prs_file" > "$tmp" && mv "$tmp" "$prs_file"
     mkdir -p "$(dirname "$comments")"
     printf -- '\n---\n%s @aisdlc\n\360\237\244\226 /sdlc:aisdlc completed: %s. Lock released.\n' "$(ts)" "$outcome" >> "$comments"

@@ -1,21 +1,91 @@
 #!/usr/bin/env bash
-# The only approve + squash operation. No caller-supplied verdict, head or trust root.
+# Agent invocations only read gates and emit requests. --finalize is operator-only:
+# a protected installation/policy, separate UID, private checkout and clean credentials.
 set -uo pipefail
 
 stop() { printf '%s\n' "$1" >&2; exit 1; }
-usage() { stop 'usage: merge-gate github|local PR merge|autopilot|merge-buddy [--allow-merge] [--dry-run]'; }
+usage() { stop 'usage: merge-gate [--finalize PROJECT] github|local PR merge|autopilot|merge-buddy [--allow-merge] [--dry-run]'; }
+readonly policy_file=/etc/aisdlc/merge-policy.json
+readonly signers_file=/etc/aisdlc/merge_signers
+readonly policy_owner=0
+readonly system_path=/usr/bin:/bin
+finalize=no project='' op_home='' op_uid='' pending='' lock='' tmp='' review_id='' merged=no
+if [ "${1:-}" = --finalize ]; then
+    finalize=yes project=${2:-}
+    [[ $project =~ ^[a-zA-Z0-9][a-zA-Z0-9_-]*$ ]] || usage
+    shift 2 || usage
+    # Do not resolve a credentialed tool through the agent's PATH.
+    export PATH="$system_path"
+    unset CDPATH
+fi
 provider=${1:-} n=${2:-} entry=${3:-}
 [[ $n =~ ^[1-9][0-9]{0,9}$ ]] || usage
 shift 3 || usage
-apply=no
+case "$provider" in github|local) ;; *) usage ;; esac
 case "$entry:$*" in
-    merge:|autopilot:--allow-merge) apply=yes ;;
-    merge:--dry-run|autopilot:--allow-merge\ --dry-run|autopilot:--dry-run|merge-buddy:--dry-run|merge-buddy:) ;;
+    merge:|autopilot:--allow-merge) ;;
+    merge:--dry-run|autopilot:--allow-merge\ --dry-run|autopilot:--dry-run|merge-buddy:--dry-run|merge-buddy:)
+        [ "$finalize" = no ] || usage ;;
     autopilot:) printf 'merge-ready: stopped without --allow-merge\n'; exit 0 ;;
     *) usage ;;
 esac
 
-root=$(git rev-parse --show-toplevel) && cd "$root" || stop 'run from the project checkout'
+# Every ancestor must be protected too; reject symlinks, writable parents and wrong owners.
+# HOME/checkout additionally require 0700, excluding the agent even from their children.
+protected_path() {
+    local p=$1 owner=$2 info uid mode
+    [[ $p = /* && $p != *'/../'* && $p != *'/./'* && $p != */ ]] || return 1
+    while [ "$p" != / ]; do
+        [ ! -L "$p" ] && [ -e "$p" ] || return 1
+        info=$(stat -c '%u %a' "$p" 2>/dev/null) || info=$(stat -f '%u %Lp' "$p") || return 1
+        read -r uid mode <<< "$info"
+        { [ "$uid" = "$policy_owner" ] || [ "$uid" = "$owner" ]; } && (( (8#$mode & 0022) == 0 )) || return 1
+        p=${p%/*}; [ -n "$p" ] || p=/
+    done
+}
+private_dir() {
+    local info uid mode
+    [ -d "$1" ] && protected_path "$1" "$op_uid" || return 1
+    info=$(stat -c '%u %a' "$1" 2>/dev/null) || info=$(stat -f '%u %Lp' "$1") || return 1
+    read -r uid mode <<< "$info"
+    [ "$uid" = "$op_uid" ] && (( (8#$mode & 0077) == 0 ))
+}
+
+# These wrappers never inherit tokens, SSH sockets, proxies, Git config or shell startup
+# variables. The operator's private HOME is the only credential source. No PR hooks run.
+clean() {
+    /usr/bin/env -i PATH="$system_path" HOME="$op_home" GH_CONFIG_DIR="$op_home/.config/gh" \
+        XDG_CONFIG_HOME="$op_home/.config" GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null \
+        GIT_TERMINAL_PROMPT=0 "$@"
+}
+gh() { if [ "$finalize" = yes ]; then clean gh "$@"; else command gh "$@"; fi; }
+git() {
+    if [ "$finalize" = yes ]; then
+        clean git -c core.hooksPath=/dev/null -c commit.gpgsign=false \
+            -c user.name=aisdlc-operator -c user.email=aisdlc-operator@localhost "$@"
+    else command git "$@"; fi
+}
+
+if [ "$finalize" = yes ]; then
+    protected_path "$policy_file" "$policy_owner" && [ -f "$policy_file" ] || stop 'operator policy missing or unprotected; no finalization'
+    protected_path "${BASH_SOURCE[0]}" "$policy_owner" || stop 'operator executable is not a protected installation'
+    policy=$(jq -ce --arg p "$project" 'select(.operator_uid|type=="number") |
+        select(.agent_uid|type=="number") | select(.operator_uid > 0 and .agent_uid > 0 and .operator_uid != .agent_uid) |
+        {uid:.operator_uid, agent:.agent_uid, home:.home, project:.projects[$p]} |
+        select((.home|type)=="string" and (.project|type)=="object")' "$policy_file") || stop 'invalid operator policy or unknown project'
+    op_uid=$(jq -r '.uid' <<< "$policy")
+    [ "$EUID" = "$op_uid" ] || stop 'operator-only finalization: current UID is not the protected policy operator'
+    op_home=$(jq -er '.home' <<< "$policy") || stop 'missing operator HOME'
+    root=$(jq -er '.project.checkout' <<< "$policy") || stop 'missing operator checkout'
+    [ "$(jq -r '.project.provider' <<< "$policy")" = "$provider" ] || stop 'operator policy provider mismatch'
+    expected_repo=$(jq -er '.project.repository' <<< "$policy") || stop 'missing policy repository'
+    private_dir "$op_home" && private_dir "$root" || stop 'operator HOME and checkout must be private, protected directories'
+    [ -d "$root/.git" ] && [ ! -L "$root/.git" ] || stop 'operator checkout must be a dedicated clone, not a linked worktree'
+    protected_path "$signers_file" "$policy_owner" || stop 'operator signer policy missing or unprotected'
+    cd "$root" || stop 'operator checkout unavailable'
+else
+    root=$(git rev-parse --show-toplevel) && cd "$root" || stop 'run from the project checkout'
+fi
 tracker=.aisdlc/tracker
 prs=$tracker/prs.jsonl
 case "$provider" in
@@ -25,17 +95,43 @@ case "$provider" in
         host=${BASH_REMATCH[1]} owner=${BASH_REMATCH[2]} name=${BASH_REMATCH[3]}
         api="repos/$owner/$name/pulls/$n" ;;
     local) repo=$(pwd -P) || stop 'cannot identify local repository' ;;
-    *) usage ;;
 esac
+if [ "$finalize" = yes ]; then
+    [ "$repo" = "$expected_repo" ] || stop 'operator policy repository mismatch'
+    state_dir="$op_home/.aisdlc/merge/$project"
+    umask 077
+    mkdir -p "$state_dir" && protected_path "$state_dir" "$op_uid" || stop 'cannot open protected merge state'
+    lock="$state_dir/lock"
+    mkdir "$lock" 2>/dev/null || stop 'operator merge already running or stale lock; inspect before retrying'
+    pending="$state_dir/$n.pending.json"
+fi
 
-# Read the PR and its head's checks together. Never silently truncate a gate.
+# Dismiss only the exact review created by THIS attempt, never an earlier/unrelated approval.
+# A journal survives ambiguous creation, failed dismissal and failed local squash. No retries
+# until an operator reconciles that journal with the host/tracker; never assume rollback.
+cleanup() {
+    local rc=$? dismissed
+    if [ "$merged" = no ] && [ -n "$review_id" ]; then
+        dismissed=$(gh api --hostname "$host" -X PUT "$api/reviews/$review_id/dismissals" \
+            -f message='Signed squash did not complete; withdrawing only this attempt approval.' 2>/dev/null) &&
+            jq -e --argjson id "$review_id" '.id == $id and .state == "DISMISSED"' <<< "$dismissed" >/dev/null &&
+            rm -f "$pending" || printf 'operator recovery required: approval %s may remain; inspect %s; do not retry\n' "$review_id" "$pending" >&2
+    fi
+    [ -z "$tmp" ] || rm -rf "$tmp"
+    [ -z "$lock" ] || rmdir "$lock"
+    exit "$rc"
+}
+trap cleanup EXIT
+[ "$finalize" = no ] || [ ! -e "$pending" ] || stop "operator recovery required: unresolved $pending; inspect before retrying"
+
+# Bounded reads fail closed rather than treating a truncated connection as complete.
 github_pr() {
     gh api --hostname "$host" graphql -f owner="$owner" -f name="$name" -F n="$n" -f query='
     query($owner:String!, $name:String!, $n:Int!) {
       repository(owner:$owner, name:$name) { pullRequest(number:$n) {
         state isDraft headRefOid baseRefName mergeable author { login }
         labels(first:100) { pageInfo { hasNextPage } nodes { name } }
-        comments(last:100) { nodes { body } }
+        comments(last:100) { pageInfo { hasPreviousPage } nodes { body } }
         commits(last:1) { nodes { commit { oid statusCheckRollup { contexts(first:100) {
           pageInfo { hasNextPage } nodes {
             ... on CheckRun { name status conclusion isRequired(pullRequestNumber:$n) }
@@ -46,12 +142,10 @@ github_pr() {
     }' | jq -ce 'select(.errors == null) | .data.repository.pullRequest |
         select(.labels.pageInfo.hasNextPage == false) | .labels = [.labels.nodes[].name]'
 }
-
 local_pr() {
     jq -sce --argjson n "$n" 'map(select(.number == $n)) | select(length == 1) | .[0] |
         .state |= ascii_upcase' "$prs"
 }
-
 checks_for_head() {
     if [ "$provider" = local ]; then
         if [ -e "$tracker/checks/$n.json" ]; then cat "$tracker/checks/$n.json"; else printf '[]\n'; fi
@@ -64,25 +158,41 @@ checks_for_head() {
            state:(.state // (if .status == "COMPLETED" then .conclusion else .status end))}]
         end' <<< "$pr"
 }
-
-# Use a disposable object store: even the read-only report must not write merge objects.
 local_mergeable() (
     local scratch objects
     objects=$(git rev-parse --path-format=absolute --git-path objects) || exit 1
     scratch=$(mktemp -d) || exit 1
     trap 'rm -rf "$scratch"' EXIT
-    GIT_OBJECT_DIRECTORY="$scratch" GIT_ALTERNATE_OBJECT_DIRECTORIES="$objects" \
-        git merge-tree --write-tree "refs/heads/$base" "$head" >/dev/null
-)
-
-qa_verdict() {
-    if [ "$provider" = github ]; then
-        jq -r '.comments.nodes[].body' <<< "$pr"
+    # clean git normally drops all caller environment; this scoped object store is deliberate.
+    if [ "$finalize" = yes ]; then
+        clean env GIT_OBJECT_DIRECTORY="$scratch" GIT_ALTERNATE_OBJECT_DIRECTORIES="$objects" \
+            git -c core.hooksPath=/dev/null merge-tree --write-tree "refs/heads/$base" "$head" >/dev/null
     else
-        cat "$tracker/prs/$n.comments.md"
-    fi | awk '/^Verdict: (PASS|GAPS)([[:space:]]|$)/ { v=$2 } END { print v }'
+        GIT_OBJECT_DIRECTORY="$scratch" GIT_ALTERNATE_OBJECT_DIRECTORIES="$objects" \
+            git merge-tree --write-tree "refs/heads/$base" "$head" >/dev/null
+    fi
+)
+qa_verdict() {
+    local bodies
+    if [ "$provider" = github ]; then
+        bodies=$(jq -ce 'select(.comments.pageInfo.hasPreviousPage == false) |
+            .comments.nodes | select(type=="array") | select(all(.[]; (.body|type)=="string")) |
+            [.[].body]' <<< "$pr") || return 1
+    else
+        bodies=$(jq -Rs 'split("\n---\n")' "$tracker/prs/$n.comments.md") || return 1
+    fi
+    # Only a report at the start of a comment, with its own immediate verdict, counts.
+    # Local comments have one timestamp/author metadata line. Quotes, fences, examples,
+    # review verdicts and later stray verdict lines cannot override a real QA report.
+    jq -r --arg provider "$provider" '[.[] | split("\n") | map(rtrimstr("\r")) |
+        map(select(test("^[[:space:]]*$")|not)) |
+        if $provider=="local" then
+            select(.[0] // "" | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[^ ]+ @[^ ]+$")) | .[1:]
+        else . end |
+        select(.[0] // "" | test("^# QA report — [A-Za-z0-9][A-Za-z0-9._-]*$")) |
+        (.[1] // "") | if test("^Verdict: (PASS|GAPS)( \\([^()]*\\))?$") then split(" ")[1] else "" end] |
+        last // ""' <<< "$bodies"
 }
-
 gates() {
     local labels checks failure qa
     pr=$("${provider}_pr" 2>/dev/null) || stop "PR #$n not found or unreadable"
@@ -90,13 +200,11 @@ gates() {
     jq -e '.state == "OPEN" and .isDraft == false' <<< "$pr" >/dev/null || stop "PR #$n must be open and non-draft"
     labels=$(jq -er '[.labels[] | select(. == "review" or . == "blocked" or . == "changes-requested" or . == "merge-ready")] | join(",")' <<< "$pr") || stop 'gate 1: labels unavailable'
     [ "$labels" = merge-ready ] || stop "gate 1: label is ${labels:-absent} — not merge-ready"
-
     checks=$(checks_for_head 2>/dev/null) || stop 'gate 2: required checks unavailable'
     failure=$(jq -ers 'select(length == 1) | .[0] | select(type == "array") |
         [.[] | select(.required != false) | select(.state != "SUCCESS" or (has("required") and .required != true)) |
          "check \(.name // "unknown") is \(.state // "unknown")"] | .[0] // ""' <<< "$checks") || stop 'gate 2: invalid check data'
     [ -z "$failure" ] || stop "gate 2: $failure"
-
     base=$(jq -er '.baseRefName | select(type == "string" and length > 0)' <<< "$pr") || stop 'gate 3: missing base'
     if [ "$provider" = local ]; then
         branch=$(jq -er '.branch | select(type == "string" and length > 0)' <<< "$pr") || stop 'gate 3: missing branch'
@@ -112,7 +220,7 @@ gates() {
         esac
     fi
     [[ $head =~ ^[0-9a-f]{40}([0-9a-f]{24})?$ ]] || stop 'gate 3: invalid head'
-    qa=$(qa_verdict 2>/dev/null) || stop 'gate 4: no QA verdict comment yet'
+    qa=$(qa_verdict 2>/dev/null) || stop 'gate 4: QA comments unavailable or truncated'
     case "$qa" in
         PASS) ;;
         GAPS) stop 'gate 4: QA verdict is GAPS — fix blocking findings first' ;;
@@ -121,61 +229,61 @@ gates() {
     request=$(jq -cn --arg repo "$repo" --arg via "$entry" --argjson pr "$n" --arg base "$base" --arg head "$head" \
         '{action:"approve+squash",repo:$repo,pr:$pr,base:$base,head:$head,via:$via}') || stop 'cannot build signature request'
 }
-
 authorize() {
-    local sig=".aisdlc/merge/$n.sig"
-    [ -f "$sig" ] && printf '%s\n' "$request" | ssh-keygen -Y verify -f /etc/aisdlc/merge_signers \
-        -I operator -n aisdlc-merge -s "$sig" >/dev/null 2>&1 ||
-        stop "No verified consent. Have the operator verify and sign this line outside the agent (ssh-keygen -Y sign -n aisdlc-merge), install $sig and retry, or merge manually: $request"
+    local sig="$state_dir/$n.sig"
+    [ -f "$sig" ] && [ ! -L "$sig" ] && printf '%s\n' "$request" | clean ssh-keygen -Y verify -f "$signers_file" \
+        -I operator -n aisdlc-merge -s "$sig" >/dev/null 2>&1 || stop "No verified consent for current request: $request"
 }
-
 github_merge() {
-    local me author signed=$request message="Operator authorized squash of $head."
+    local me author signed=$request message="Operator authorized squash of $head." response
     me=$(gh api --hostname "$host" user --jq .login) && [ -n "$me" ] || stop 'cannot identify reviewer'
     author=$(jq -er '.author.login' <<< "$pr") || stop 'cannot identify author'
     authorize
+    printf '%s\n' "$request" > "$pending" || stop 'cannot journal operator attempt'
     if [ "$me" = "$author" ]; then
-        gh api --hostname "$host" -X POST "repos/$owner/$name/issues/$n/comments" -f body="Self-authored PR: $message" >/dev/null || stop 'approval comment failed'
+        gh api --hostname "$host" -X POST "repos/$owner/$name/issues/$n/comments" -f body="Self-authored PR: $message" >/dev/null || stop "approval comment failed; inspect $pending"
     else
-        gh api --hostname "$host" -X POST "$api/reviews" -f event=APPROVE -f commit_id="$head" -f body="$message" |
-            jq -e --arg sha "$head" '.state == "APPROVED" and .commit_id == $sha' >/dev/null || stop 'approval failed'
+        response=$(gh api --hostname "$host" -X POST "$api/reviews" -f event=APPROVE -f commit_id="$head" -f body="$message") || stop "approval response unavailable; approval may remain; inspect $pending; do not retry"
+        review_id=$(jq -er '.id | select(type=="number" and .>0 and .==floor)' <<< "$response") || stop "approval ID unavailable; inspect $pending; do not retry"
+        jq -nc --argjson request "$request" --argjson id "$review_id" '{request:$request,review_id:$id}' > "$pending" || stop 'cannot journal approval ID'
+        jq -e --arg sha "$head" '.state == "APPROVED" and .commit_id == $sha' <<< "$response" >/dev/null || stop 'approval failed'
     fi
     gates
     [ "$signed" = "$request" ] || stop 'PR changed after approval; inspect the review and sign again'
     authorize
-    gh api --hostname "$host" -X PUT "$api/merge" -f merge_method=squash -f sha="$head" |
-        jq -e '.merged == true' >/dev/null || stop 'squash refused; inspect the existing approval and branch protection'
+    response=$(gh api --hostname "$host" -X PUT "$api/merge" -f merge_method=squash -f sha="$head") &&
+        jq -e '.merged == true' <<< "$response" >/dev/null || stop "squash unconfirmed; only this attempt approval will be withdrawn; inspect $pending"
+    merged=yes
+    rm -f "$pending"
     printf 'PR: #%s (%s/pull/%s)\n' "$n" "$repo" "$n"
 }
-
 local_merge() {
-    local tmp title commit signed=$request
+    local title commit signed=$request
     [ "$(git symbolic-ref -q HEAD)" = "refs/heads/$base" ] && git diff --quiet && git diff --cached --quiet ||
         stop 'check out the clean PR base before local merge'
     git merge-base --is-ancestor "$head" HEAD
-    case $? in
-        0) stop 'head already included in base' ;;
-        1) ;;
-        *) stop 'cannot compare head and base' ;;
-    esac
+    case $? in 0) stop 'head already included in base' ;; 1) ;; *) stop 'cannot compare head and base' ;; esac
     title=$(jq -er '.title' <<< "$pr") || stop 'missing PR title'
     authorize
-    tmp=$(mktemp -d "$tracker/merge.XXXXXX") || stop 'cannot stage tracker update'
-    trap 'rm -rf "$tmp"' EXIT
-    jq -c --argjson n "$n" --arg sha "$head" --arg me "${AISDLC_USER:-local-user}" --arg now "$(date -u +%FT%TZ)" '
-        if .number == $n then .reviews += [{by:$me,verdict:"approve",at:$now,commit_id:$sha}]
-        else . end' "$prs" > "$tmp/prs" && mv "$tmp/prs" "$prs" || stop 'local approval failed'
     gates
-    [ "$signed" = "$request" ] || stop 'PR changed after approval; inspect the review and sign again'
+    [ "$signed" = "$request" ] || stop 'PR changed before squash; sign again'
     authorize
-    git merge --squash "$head" >/dev/null && git commit -m "$title (#$n)" >/dev/null && commit=$(git rev-parse HEAD) || stop 'local squash failed; inspect checkout'
-    jq -c --argjson n "$n" --arg mc "$commit" '
-        if .number == $n then .state="merged" | .mergeCommit=$mc else . end' "$prs" > "$tmp/prs" && mv "$tmp/prs" "$prs" || stop "squashed as $commit; repair tracker record"
-    rmdir "$tmp"
-    trap - EXIT
+    printf '%s\n' "$request" > "$pending" || stop 'cannot journal operator attempt'
+    tmp=$(mktemp -d "$tracker/merge.XXXXXX") || stop 'cannot stage tracker update'
+    # Record approval and merged status together AFTER a successful squash: no leftover
+    # local approval on conflict/commit failure. Never execute hooks from PR content.
+    git merge --squash "$head" >/dev/null && git commit -m "$title (#$n)" >/dev/null && commit=$(git rev-parse HEAD) ||
+        stop "local squash failed; no approval recorded; inspect checkout and $pending before retrying"
+    jq -nc --argjson request "$request" --arg mc "$commit" '{request:$request,mergeCommit:$mc}' > "$pending" || stop "squashed as $commit; repair journal and tracker"
+    jq -c --argjson n "$n" --arg sha "$head" --arg mc "$commit" --arg now "$(date -u +%FT%TZ)" '
+        if .number == $n then .state="merged" | .mergeCommit=$mc |
+        .reviews += [{by:"operator",verdict:"approve",at:$now,commit_id:$sha}] else . end' "$prs" > "$tmp/prs" &&
+        mv "$tmp/prs" "$prs" || stop "squashed as $commit; repair tracker from $pending"
+    merged=yes
+    rm -f "$pending"
     printf 'PR: #%s (local#%s)\n' "$n" "$n"
 }
 
 gates
-if [ "$apply" = no ]; then printf '%s\n' "$request"; exit 0; fi
+if [ "$finalize" = no ]; then printf '%s\n' "$request"; exit 0; fi
 "${provider}_merge"

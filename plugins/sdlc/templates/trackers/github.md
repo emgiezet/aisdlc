@@ -83,7 +83,7 @@ same as **assign-issue**.
 ### check-merge
 `"${CLAUDE_PLUGIN_ROOT}/bin/merge-gate" github {n} {entry} --dry-run` — read-only; returns a signing request or first refusal.
 ### merge-pr
-`"${CLAUDE_PLUGIN_ROOT}/bin/merge-gate" github {n} {entry}` — only `merge` or `autopilot --allow-merge`; verifies SSH consent before approval and squash. No fallback.
+`"${CLAUDE_PLUGIN_ROOT}/bin/merge-gate" github {n} {entry}` — read-only signing request, never approval/merge. Only a separate operator UID may run protected `merge-gate --finalize {project} github {n} {entry}` with its own policy, checkout and credentials; see `docs/ai-sdlc.md` Signed merge consent. No fallback.
 ### get-pr-diff
 `gh pr diff {n}`
 ### get-pr-checks

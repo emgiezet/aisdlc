@@ -54,7 +54,7 @@ equivalent, comment formatting}
 ### assign-pr        {n} {user}
 ### review-pr        {n} request-changes {body-file} → never accepts approve
 ### check-merge      {n} {entry} → read-only four gates, return signing request or first refusal
-### merge-pr         {n} {entry} → guarded approval + squash only; refuse without host-verified consent for this repo, PR, base, head and entry
+### merge-pr         {n} {entry} → read-only signing request; approval + squash exclusively in a protected separate-UID operator finalizer with clean credentials and signed consent for this repo, PR, base, head and entry
 ### get-pr-diff      {n}
 ### get-pr-checks    {n} → name, state, link
 ### get-run-failed-logs {run-id}

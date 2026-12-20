@@ -214,8 +214,8 @@ deletion retired in `.claude/retired-tests` on the base passes), and ship does n
   *before* reading the code; `code-reviewer` reads the spec before the diff. `PASS`/`GAPS` is the
   first line of the PR; `APPROVED`/`CHANGES_REQUESTED` sets its label.
 - **Merging stays human.** Automated `APPROVED` is a comment, not a formal approval.
-  `/sdlc:merge` requires [operator SSH consent](docs/ai-sdlc.md#signed-merge-consent)
-  for this PR and head before approval and squash. The queue never merges.
+  `/sdlc:merge` requests [operator-only signed finalization](docs/ai-sdlc.md#signed-merge-consent);
+  a separate OS principal approves and squashes this PR/head. The queue never merges.
 - **Cost is bounded and recorded.** A per-phase spend cap, the actual cost in each task's record,
   and `/sdlc:retro` to rank what the harness cost, by cause.
 - **Evidence survives.** Every terminal task is archived locally before its worktree is removed:
@@ -239,7 +239,7 @@ never ask, and end with a verdict and a chain marker.
 | `/sdlc:review <pr#> [--autofix] [--adversarial]` | Spec-first review in an isolated worktree: blocker/major/minor/nit, `APPROVED` or `CHANGES_REQUESTED`, pipeline label. With `--adversarial` (or profile `review-adversarial: true`): a second independent pass; stricter verdict wins. On its own PRs an autofix loop — conflicts, then findings, then CI — with new commits only. |
 | `/sdlc:fix-pr <pr#> [--ci-only]` | Drives one PR to `merge-ready`: base merge, review + autofix, CI stabilisation that classifies each red check (`real-bug` / `test-bug` / `flake` / `infra`) and never weakens one. |
 | `/sdlc:continue <T\|pr#>` | Resumes a `BLOCKED.md`, a `changes-requested` review, or a PR with no plan, then re-runs implement → qa. |
-| `/sdlc:autopilot <pr#> [--allow-merge]` | Diagnoses and repairs a PR. Stops at `merge-ready` unless both the flag and signed operator consent are present. |
+| `/sdlc:autopilot <pr#> [--allow-merge]` | Diagnoses and repairs a PR. Stops at `merge-ready`; the flag prepares a signing request for the separate operator-only finalizer. |
 | `/sdlc:review-prs` | Sweeps every unreviewed open PR, newest first, claim-aware. |
 | `/sdlc:triage <n>` · `/sdlc:root-cause <n>` | Read-only: is the bug real and unfixed (`NO_ACTION_NEEDED` / `BUG` / `FEATURE`); writes the bugfix spec from Expected/Actual; locates the minimal change surface. |
 | `/sdlc:fix-issue <n>` | The whole bug chain under one claim lock: triage → root-cause → implement → qa → ship → review. |
