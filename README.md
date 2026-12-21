@@ -304,7 +304,8 @@ Installable on their own with `npx skills add emgiezet/aisdlc --skill <name>`.
 | `agent-orchestration` | The seven shapes for arranging agents — single, pipeline, fan-out, orchestrator/worker, handoff, debate, swarm — the control each one needs, the budgets, and the deterministic backbone that keeps the decision in code rather than in the model. |
 | `fleet-loop` | Running `aisdlc loop` from a session — the tracker as the work queue: which binary, the pre-flight checks, what the runner decides (approval label, claim, already-built) and what stays human. |
 
-Plus the `auto-qa` and `code-reviewer` agents, the `guard` hook, `bin/aisdlc`, and the shipped
+Plus the `auto-qa` and `code-reviewer` agents, the `sdlc-scribe` collector that runs only when
+`model_roles` is set, the `guard` hook, `bin/aisdlc`, and the shipped
 descriptors: trackers `github` and `local`, browsers `playwright` and `agent-browser`.
 
 ## 👥 Workflows by role

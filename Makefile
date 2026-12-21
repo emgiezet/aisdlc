@@ -1,4 +1,4 @@
-.PHONY: help validate validate-slopguard selftest sandbox harness-eval eval-dry templates \
+.PHONY: help validate validate-slopguard required-files selftest sandbox harness-eval eval-dry templates \
         bump-patch bump-minor bump-major bump-slopguard tool-integration
 
 PLUGIN_JSON := plugins/sdlc/.claude-plugin/plugin.json
@@ -23,10 +23,11 @@ COMMANDS := init update slopguard-setup spec decompose mockup implement qa ship 
             test-env integration-tests verify-map ux-review retro arch-review
 SCRIPTS += plugins/sdlc/bin/review-materials
 SKILLS := spec-authoring task-router dense-testing harness-eval pipeline-contracts code-review discovery architecture-review rest-api-design graphql-api-design security-review agent-orchestration fleet-loop
-AGENTS := auto-qa code-reviewer
+AGENTS := auto-qa code-reviewer sdlc-scribe
 PLAYBOOKS := api-endpoint db-change ui-feature service infra-change testing graphql-api
 TRACKERS := TEMPLATE github local
 BROWSERS := TEMPLATE playwright agent-browser
+SCRIPTS += plugins/sdlc/bin/scribe-dispatch
 VERIFY := TEMPLATE feature-TEMPLATE
 SCRIPTS += plugins/sdlc/bin/verify-config evals/harness/verify_config_test.sh
 
@@ -120,40 +121,7 @@ validate: validate-slopguard ## Validate manifests, required files, and shell sc
 	else \
 		echo "  – node not installed, omp.mjs syntax checks skipped"; \
 	fi
-	@echo "Checking required files..."
-	@for c in $(COMMANDS); do \
-		test -f plugins/sdlc/commands/$$c.md && echo "  ✓ commands/$$c.md" || \
-		(echo "  ✗ commands/$$c.md MISSING" && exit 1); \
-	done
-	@for s in $(SKILLS); do \
-		test -f plugins/sdlc/skills/$$s/SKILL.md && echo "  ✓ skills/$$s/SKILL.md" || \
-		(echo "  ✗ skills/$$s/SKILL.md MISSING" && exit 1); \
-		test -f plugins/sdlc/skills/$$s/agents/eval-set.json || \
-		(echo "  ✗ skills/$$s/agents/eval-set.json MISSING" && exit 1); \
-	done
-	@for a in $(AGENTS); do \
-		test -f plugins/sdlc/agents/$$a.md && echo "  ✓ agents/$$a.md" || \
-		(echo "  ✗ agents/$$a.md MISSING" && exit 1); \
-	done
-	@for t in $(TRACKERS); do \
-		test -f plugins/sdlc/templates/trackers/$$t.md && echo "  ✓ templates/trackers/$$t.md" || \
-		(echo "  ✗ templates/trackers/$$t.md MISSING" && exit 1); \
-	done
-	@for b in $(BROWSERS); do \
-		test -f plugins/sdlc/templates/browsers/$$b.md && echo "  ✓ templates/browsers/$$b.md" || \
-		(echo "  ✗ templates/browsers/$$b.md MISSING" && exit 1); \
-	done
-	@for v in $(VERIFY); do \
-		test -f plugins/sdlc/templates/verify/$$v.md && echo "  ✓ templates/verify/$$v.md" || \
-		(echo "  ✗ templates/verify/$$v.md MISSING" && exit 1); \
-	done
-	@for p in $(PLAYBOOKS); do \
-		test -f plugins/sdlc/templates/playbooks/$$p.md && echo "  ✓ templates/playbooks/$$p.md" || \
-		(echo "  ✗ templates/playbooks/$$p.md MISSING" && exit 1); \
-	done
-	@test -f plugins/sdlc/templates/CLAUDE.md && test -f plugins/sdlc/templates/sdlc.md \
-		&& echo "  ✓ templates/CLAUDE.md + templates/sdlc.md" \
-		|| (echo "  ✗ a template is MISSING" && exit 1)
+	@$(MAKE) --no-print-directory required-files
 	@echo "Checking instruction budgets (task-router skill)..."
 	@awk 'END { if (NR > 90) { print "  ✗ templates/CLAUDE.md is " NR " lines, budget 90"; exit 1 } \
 		else print "  ✓ templates/CLAUDE.md " NR " lines" }' plugins/sdlc/templates/CLAUDE.md
@@ -192,12 +160,51 @@ validate: validate-slopguard ## Validate manifests, required files, and shell sc
 		            evals/harness/selftest.sh evals/harness/stub-claude evals/harness/stub-gh \
 		            && echo "  ✓ shellcheck clean") || \
 		echo "  – shellcheck not installed, skipped"
+	@if command -v shellcheck > /dev/null 2>&1; then \
+		shellcheck -S warning plugins/sdlc/bin/scribe-dispatch; \
+	fi
 	@evals/harness/run_test.sh
 	@if test -x plugins/sdlc/tests/run-tests; then \
 		echo "Running sdlc hook tests..."; \
 		plugins/sdlc/tests/run-tests; \
 	fi
 	@echo "All checks passed."
+
+required-files: ## Fail on the first missing command, skill, agent or template file
+	@echo "Checking required files..."
+	@for c in $(COMMANDS); do \
+		test -f plugins/sdlc/commands/$$c.md && echo "  ✓ commands/$$c.md" || \
+		{ echo "  ✗ commands/$$c.md MISSING"; exit 1; }; \
+	done
+	@for s in $(SKILLS); do \
+		test -f plugins/sdlc/skills/$$s/SKILL.md && echo "  ✓ skills/$$s/SKILL.md" || \
+		{ echo "  ✗ skills/$$s/SKILL.md MISSING"; exit 1; }; \
+		test -f plugins/sdlc/skills/$$s/agents/eval-set.json || \
+		{ echo "  ✗ skills/$$s/agents/eval-set.json MISSING"; exit 1; }; \
+	done
+	@for a in $(AGENTS); do \
+		test -f plugins/sdlc/agents/$$a.md && echo "  ✓ agents/$$a.md" || \
+		{ echo "  ✗ agents/$$a.md MISSING"; exit 1; }; \
+	done
+	@for t in $(TRACKERS); do \
+		test -f plugins/sdlc/templates/trackers/$$t.md && echo "  ✓ templates/trackers/$$t.md" || \
+		{ echo "  ✗ templates/trackers/$$t.md MISSING"; exit 1; }; \
+	done
+	@for b in $(BROWSERS); do \
+		test -f plugins/sdlc/templates/browsers/$$b.md && echo "  ✓ templates/browsers/$$b.md" || \
+		{ echo "  ✗ templates/browsers/$$b.md MISSING"; exit 1; }; \
+	done
+	@for v in $(VERIFY); do \
+		test -f plugins/sdlc/templates/verify/$$v.md && echo "  ✓ templates/verify/$$v.md" || \
+		{ echo "  ✗ templates/verify/$$v.md MISSING"; exit 1; }; \
+	done
+	@for p in $(PLAYBOOKS); do \
+		test -f plugins/sdlc/templates/playbooks/$$p.md && echo "  ✓ templates/playbooks/$$p.md" || \
+		{ echo "  ✗ templates/playbooks/$$p.md MISSING"; exit 1; }; \
+	done
+	@test -f plugins/sdlc/templates/CLAUDE.md && test -f plugins/sdlc/templates/sdlc.md \
+		&& echo "  ✓ templates/CLAUDE.md + templates/sdlc.md" \
+		|| (echo "  ✗ a template is MISSING" && exit 1)
 
 validate-slopguard: ## Validate the slop-guard plugin, if present
 	@set -e; \

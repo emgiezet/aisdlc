@@ -14,6 +14,8 @@ bad() { printf '  FAIL  %s: %s\n' "$1" "$2"; FAIL=$((FAIL + 1)); }
 
 printf 'sdlc hook test suite\n\n'
 
+# shellcheck source=agent_registration_test.sh
+. "${TESTS_DIR}/agent_registration_test.sh"
 # shellcheck source=grok_hook_test.sh
 . "${TESTS_DIR}/grok_hook_test.sh"
 # shellcheck source=guard_stop_test.sh
