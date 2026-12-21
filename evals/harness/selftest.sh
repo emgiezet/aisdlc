@@ -470,9 +470,10 @@ grep -q 'handed off to PR #7' "$R/.aisdlc/tracker/issues/42.md" \
 [ "$(jq -s 'map(select(.number == 7)) | length' "$R/.aisdlc/tracker/prs.jsonl" 2>/dev/null)" = "1" ] \
     && ok "one PR record for #7, not a duplicate" \
     || bad "PR record" "expected one record for PR 7"
-jq -e 'select(.number == 7) | (.labels | index("in-progress")) == null and (.reviews | map(.verdict) | index("APPROVED"))' \
+jq -e 'select(.number == 7) | (.labels | index("in-progress")) == null and .reviews == []' \
     "$R/.aisdlc/tracker/prs.jsonl" >/dev/null 2>&1 \
-    && ok "PR lock released with APPROVED after review" \
+    && grep -qF 'completed: APPROVED. Lock released.' "$R/.aisdlc/tracker/prs/7.comments.md" \
+    && ok "GH-105: PR lock released with APPROVED comment, no formal approval" \
     || bad "PR release" "$(jq -c 'select(.number == 7) | {labels, reviews}' "$R/.aisdlc/tracker/prs.jsonl" 2>/dev/null)"
 # --------------------------------------------------------------------------- #
 printf '\nissue released aborted when a phase fails\n'

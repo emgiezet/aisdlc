@@ -81,9 +81,14 @@ comm -23 <(grep '^### ' "$repo" | sort) <(grep '^### ' "$tpl" | sort)   # local 
 - **Missing operations** are the bug. Copy each one **byte-for-byte** from the template — heading,
   body, `Returns:` line — and insert it in the template's order. A command that names an operation
   the file does not define fails at the worst moment, in an unattended phase.
-- **Operations present in both:** leave alone, always. The body may have been adapted to this
-  organisation's CLI, its API host or its label names, and that adaptation is the point of a
-  descriptor.
+- **Security migration, including existing headings:** compare `review-pr`, `check-merge` and
+  `merge-pr` together against the installed GitHub/local template. Replace legacy standalone
+  approve and unguarded merge bodies with the three template operations as one change.
+  `--check` only reports. For customised bodies show the diff and require explicit approval
+  even under `--yes`; if declined or unsupported, mark `INCOMPLETE`, disable merge and do
+  not stamp. Require the current installed `bin/merge-gate` with native confirmation.
+  Never run a merge to test the setup. Link **Confirming a merge** in `docs/ai-sdlc.md`.
+- **Other operations present in both:** preserve their local adaptations.
 - **Extras only in the repo copy:** report, never delete. A provider may have operations this
   harness does not ship.
 - **A descriptor file the profile names but that does not exist** → copy the whole template in, then
