@@ -201,6 +201,19 @@ functions that grew past CC 10 or CC 25; `verify` runs the
 every spec `UC-<n>` is named by a changed test and that no test was deleted or switched off (a
 deletion retired in `.claude/retired-tests` on the base passes), and ship does not run without its PASS.
 
+`/sdlc:init` uses the installed `bin/verify-config --write .` helper to set `verify` from the
+profile's all-in-one command or the stack checks. It splits multi-command cells, ignoring
+placeholders and annotations; no discovered commands means `[]` and a queue-blocking warning.
+For existing projects, `/sdlc:update` shows the helper's read-only proposal before approval.
+The helper is the only config writer in init/update: `--defaults '<JSON>'` adds absent settings,
+and `--stamp '<version>'` updates the version only after a complete, successful update.
+A present `verify` value is preserved byte-for-byte, even `[]`, while adding other defaults
+or changing the version. `--check` never writes, and failed or incomplete updates never stamp.
+If your phases include `verify`, `aisdlc add` requires a non-empty array of commands before
+claiming an issue or scoring a spec, even with `--no-pr` or `--force`; refusal exits 78.
+Phase lists accept commas and whitespace (including tabs and newlines); empty lists are refused.
+`--no-pr` removes only ship and review, keeping scope-check and verify when selected.
+
 ### Why it holds together
 
 - **The spec replaces the plan gate.** `/sdlc:implement` never asks a question: it resolves
