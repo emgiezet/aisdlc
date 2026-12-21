@@ -18,9 +18,8 @@ Every tracker action is a bold operation (**list-prs**). Execute it exactly as t
 
 **current-user** to get your login.
 
-For each listed PR, **get-pr** `{n}` to obtain the `reviews` field.
-
-Filter out PRs whose `reviews` list already contains a review by **current-user**.
+For each listed PR, **get-pr** `{n}`. Skip a review by **current-user** in `reviews` or
+a comment by that user ending in `Verdict: APPROVED` or `Verdict: CHANGES_REQUESTED`.
 
 Sort the remaining PRs newest first (highest PR number first).
 

@@ -130,8 +130,8 @@ The agent follows its `## Adversarial mode` and returns an independent findings 
 ## Phase 6: Verdict + labels [REQUIRED]
 
 Write `/tmp/review-pr-{n}-body.md`: ranked findings, then the verdict line.
-
-**review-pr** `{n} {approve|request-changes} /tmp/review-pr-{n}-body.md`.
+`APPROVED` → **comment-pr** `{n} /tmp/review-pr-{n}-body.md` (never formal approval).
+`CHANGES_REQUESTED` → **review-pr** `{n} request-changes /tmp/review-pr-{n}-body.md`.
 
 C5 label transition (unlabel every other pipeline label, then label the new state):
 - `APPROVED` → **unlabel-pr** `review`; **unlabel-pr** `changes-requested`; **unlabel-pr** `blocked`; **label-pr** `merge-ready`
