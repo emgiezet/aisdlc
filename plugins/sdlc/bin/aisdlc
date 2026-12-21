@@ -35,6 +35,7 @@ PLUGIN_NAME="$(manifest_field name)";  [ -n "$PLUGIN_NAME" ] || PLUGIN_NAME="sdl
 
 ALL_PHASES="implement qa scope-check verify ship review"
 ISSUE_PHASES="triage root-cause implement qa scope-check verify ship review"
+EX_CONFIG=78
 
 # Built-in defaults. Precedence: CLI flag > .aisdlc/config.json > environment > these.
 BUILTIN_MODEL="sonnet"
@@ -525,15 +526,33 @@ tracker_local_pr_release() {
     [ -f "$prs_file" ] || return 0
     local tmp="${prs_file}.tmp.$$"
     jq -c --argjson n "$n" --arg v "$outcome" \
-        'if .number == $n then .assignees = [] | .labels = (.labels - ["in-progress"]) | (if ($v == "APPROVED" or $v == "CHANGES_REQUESTED") then .reviews += [{by:"aisdlc",verdict:$v}] else . end) else . end' \
+        'if .number == $n then .assignees = [] | .labels = (.labels - ["in-progress"]) |
+          (if $v == "blocked; needs human" or $v == "CHANGES_REQUESTED" then
+             .labels = ((.labels - ["review","changes-requested","merge-ready","blocked"]) +
+               [if $v == "CHANGES_REQUESTED" then "changes-requested" else "blocked" end])
+           else . end) |
+          (if $v == "CHANGES_REQUESTED" then .reviews += [{by:"aisdlc",verdict:$v}] else . end)
+         else . end' \
         "$prs_file" > "$tmp" && mv "$tmp" "$prs_file"
     mkdir -p "$(dirname "$comments")"
     printf -- '\n---\n%s @aisdlc\n\360\237\244\226 /sdlc:aisdlc completed: %s. Lock released.\n' "$(ts)" "$outcome" >> "$comments"
 }
 
 tracker_github_pr_release() {
-    local repo="$1" n="$2" outcome="$3" slug
+    local repo="$1" n="$2" outcome="$3" slug label old
     slug="$(gh_repo_slug "$repo")"
+    case "$outcome" in
+        "blocked; needs human") label=blocked ;;
+        CHANGES_REQUESTED) label=changes-requested ;;
+        *) label="" ;;
+    esac
+    if [ -n "$label" ]; then
+        for old in review changes-requested merge-ready blocked; do
+            [ "$old" = "$label" ] && continue
+            gh api -X DELETE "repos/$slug/issues/$n/labels/$old" >/dev/null 2>&1 || true
+        done
+        gh api -X POST "repos/$slug/issues/$n/labels" -f "labels[]=$label" >/dev/null 2>&1 || true
+    fi
     gh api -X DELETE "repos/$slug/issues/$n/labels/in-progress" >/dev/null 2>&1 || true
     gh pr comment "$n" --repo "$slug" --body "$(printf '\360\237\244\226') /sdlc:aisdlc completed: $outcome. Lock released." >/dev/null 2>&1 || true
 }
@@ -691,7 +710,7 @@ cmd_add() {
     # Empty means "not given on the command line" — resolve_default fills these in once the
     # repo is known, since the config file lives inside it.
     local ticket="" repo="." model="" budget="" base="" phases="" billing="" runtime=""
-    local no_pr=0 plugin_dir=0 force=0 issue_n=""
+    local no_pr=0 plugin_dir=0 force=0 issue_n="" phases_set=0
 
     while [ $# -gt 0 ]; do
         case "$1" in
@@ -699,7 +718,7 @@ cmd_add() {
             --model)      model="$2"; shift 2 ;;
             --budget)     budget="$2"; shift 2 ;;
             --base)       base="$2"; shift 2 ;;
-            --phase|--phases) phases="$(printf '%s' "$2" | tr ',' ' ')"; shift 2 ;;
+            --phase|--phases) phases="$2"; phases_set=1; shift 2 ;;
             --no-pr)      no_pr=1; shift ;;
             --plugin-dir) plugin_dir=1; shift ;;
             --force)      force=1; shift ;;
@@ -714,12 +733,31 @@ cmd_add() {
     # --issue sets the ticket (GH-<n>) and uses ISSUE_PHASES by default.
     if [ -n "$issue_n" ]; then
         ticket="GH-${issue_n}"
-        [ -n "$phases" ] || phases="$ISSUE_PHASES"
+        [ "$phases_set" -eq 1 ] || phases="$ISSUE_PHASES"
     fi
 
     [ -n "$ticket" ] || die "usage: aisdlc add <TICKET> [--repo .] [--model sonnet] [--budget 5] [--runtime auto|claude|omp]"
 
     repo="$(resolve_repo "$repo")"
+    [ "$phases_set" -eq 1 ] || [ -n "$phases" ] || phases="$ALL_PHASES"
+    # Canonicalize once: admission, model snapshots and workers must see identical tokens.
+    phases="$(printf '%s' "$phases" | tr ',[:space:]' ' ' | awk '{$1=$1; print}')"
+    [ -n "$phases" ] || die "--phases must name at least one phase" "$EX_CONFIG"
+    # --no-pr removes both ship and review, never verify.
+    if [ "$no_pr" -eq 1 ]; then
+        local p="" ph
+        for ph in $phases; do
+            case "$ph" in ship|review) ;; *) p="${p:+$p }$ph" ;; esac
+        done
+        phases="$p"
+        [ -n "$phases" ] || die "--no-pr leaves no phases to run" "$EX_CONFIG"
+    fi
+    # Reject before claims, readiness scoring or queue writes.
+    if [[ " $phases " == *" verify "* ]]; then
+        jq -e '.verify | type == "array" and length > 0 and all(type == "string" and test("\\S"))' \
+            "$(state_dir "$repo")/config.json" >/dev/null 2>&1 \
+            || die '.aisdlc/config.json: set "verify" to a non-empty array of project verification commands (one non-blank string per command)' "$EX_CONFIG"
+    fi
     init_state "$repo"
 
     model="$(resolve_default "$repo" model "$model" "${AISDLC_MODEL:-}" "$BUILTIN_MODEL")"
@@ -729,7 +767,6 @@ cmd_add() {
         || die "billing must be 'api' or 'subscription' (got '$billing')"
     base="$(resolve_default "$repo" base "$base" "${AISDLC_BASE:-}" "")"
     [ -n "$base" ] || base="$(detect_base "$repo")"
-    [ -n "$phases" ] || phases="$ALL_PHASES"
     runtime="$(resolve_default "$repo" runtime "$runtime" "${AISDLC_RUNTIME:-}" "$BUILTIN_RUNTIME")"
     check_runtime "$runtime"
     local runtime_note=""
@@ -785,15 +822,6 @@ cmd_add() {
                 fi
             fi
         fi
-    fi
-
-    # --no-pr removes both ship and review.
-    if [ "$no_pr" -eq 1 ]; then
-        local p="" ph
-        for ph in $phases; do
-            case "$ph" in ship|review) ;; *) p="${p:+$p }$ph" ;; esac
-        done
-        phases="$p"
     fi
 
     local id slug is_issue_flag
@@ -945,6 +973,8 @@ cmd_pull() {
     for n in "${candidates[@]}"; do
         if ( cmd_add --issue "$n" --repo "$repo" "${pass[@]}" ); then
             return 0
+        elif [ "$?" -eq "$EX_CONFIG" ]; then
+            return "$EX_CONFIG"  # repository-wide refusal, not a lost claim
         fi
         say "pull: #$n not taken — trying the next candidate"
     done
@@ -1211,6 +1241,30 @@ run_claude_phase() {
     return $rc
 }
 
+# A review succeeds only with one explicit terminal verdict. NEEDS HUMAN wins even over
+# an earlier approval; quoted examples and verdicts followed by prose are not chain markers.
+review_outcome() {
+    awk '
+        { sub(/\r$/, "") }
+        /NEEDS HUMAN/ { blocked=1 }
+        /^```|^~~~/ { if (terminal) invalid=1; fenced=!fenced; next }
+        /^Verdict:/ {
+            count++
+            verdict=$0
+            if (fenced) invalid=1
+            terminal=1
+            next
+        }
+        terminal && $0 !~ /^[[:space:]]*$/ && $0 !~ /^(PR|Issue): #[0-9]+ \(.*\)$/ { invalid=1 }
+        END {
+            if (blocked || invalid || count != 1) print "BLOCKED"
+            else if (verdict == "Verdict: APPROVED") print "APPROVED"
+            else if (verdict == "Verdict: CHANGES_REQUESTED") print "CHANGES_REQUESTED"
+            else print "BLOCKED"
+        }
+    '
+}
+
 run_phase() {
     local repo="$1" id="$2" phase="$3" wt="$4" ticket="$5"
     local dir; dir="$(task_dir "$repo" "$id")"
@@ -1228,6 +1282,7 @@ run_phase() {
         task_set "$repo" "$id" --arg v "$("$runtime" --version 2>/dev/null | head -1 || true)" '.runtime_version = $v'
     fi
     phase_started="$(ts)"
+    [ "$phase" = "review" ] && task_set "$repo" "$id" '.review_outcome = "BLOCKED"'
     local guard_root
     if ! guard_root="$(guard_plugin_dir)"; then
         printf '[%s] %s FAILED — Slop Guard plugin unavailable; set SLOPGUARD_PLUGIN_DIR to its plugin root\n' \
@@ -1302,14 +1357,20 @@ run_phase() {
         return 1
     fi
 
-    # Review-specific outcome: CHANGES_REQUESTED means the task failed; worktree is kept.
+    # Never infer approval from a successful CLI exit or the absence of requested changes.
     if [ "$phase" = "review" ]; then
-        local review_result
-        review_result="$(jq -r '.result // empty' "$out" 2>/dev/null || true)"
-        if printf '%s' "$review_result" | grep -q 'Verdict: CHANGES_REQUESTED'; then
-            printf '[%s] review FAILED — Verdict: CHANGES_REQUESTED (blockers remain)\n' "$(ts)" >> "$log"
-            return 1
-        fi
+        local outcome
+        outcome="$(jq -r '.result // empty' "$out" 2>/dev/null | review_outcome)"
+        task_set "$repo" "$id" --arg v "$outcome" '.review_outcome = $v'
+        case "$outcome" in
+            APPROVED) ;;
+            CHANGES_REQUESTED)
+                printf '[%s] review FAILED — Verdict: CHANGES_REQUESTED (blockers remain)\n' "$(ts)" >> "$log"
+                return 1 ;;
+            *)
+                printf '[%s] review BLOCKED — NEEDS HUMAN or missing, invalid, non-final or contradictory verdict; see review.json\n' "$(ts)" >> "$log"
+                return 1 ;;
+        esac
     fi
 
     printf '[%s] %s ok (%s turns)\n' "$(ts)" "$phase" "$turns" >> "$log"
@@ -2654,7 +2715,7 @@ execute_task() {
 
     local log="$dir/run.log"
     task_set "$repo" "$id" --arg b "$branch" --arg w "$wt" --arg t "$(ts)" \
-        '.branch = $b | .worktree = $w | .started = $t | .attempts = ((.attempts // 0) + 1)'
+        '.branch = $b | .worktree = $w | .started = $t | .attempts = ((.attempts // 0) + 1) | .review_outcome = null'
     set_status "$repo" "$id" running
 
     printf '[%s] task %s (%s) base=%s branch=%s\n' "$(ts)" "$id" "$ticket" "$base" "$branch" >> "$log"
@@ -2716,7 +2777,7 @@ execute_task() {
     # Read the phase list up front rather than streaming it into the loop: whatever runs
     # inside must not be able to consume the list it is iterating over.
     local phase failed="" phase_list
-    local ship_pr_num="" ship_pr="" ship_pr_paren="" ship_result="" pr_claimed=0 review_ran=0
+    local ship_pr_num="" ship_pr="" ship_pr_paren="" ship_result="" pr_claimed=0
     phase_list="$(jq -r '.phases[]' "$(task_file "$repo" "$id")")"
     while read -r phase; do
         [ -n "$phase" ] || continue
@@ -2867,9 +2928,6 @@ execute_task() {
                 fi
             fi
         fi
-        if [ "$phase" = "review" ]; then
-            review_ran=1
-        fi
     done <<< "$phase_list"
 
     if [ -n "$failed" ]; then
@@ -2878,7 +2936,11 @@ execute_task() {
         [ "$failed" = "scope-check" ]              && hint=" (see scope-report.md)"
         [ "$failed" = "verify" ] && hint=" — see verify-report.md: $(task_get "$repo" .verify_failures "$id")"
         if [ "$failed" = "review" ]; then
-            err="review blockers remain"
+            if [ "$(task_get "$repo" .review_outcome "$id")" = "CHANGES_REQUESTED" ]; then
+                err="review blockers remain"
+            else
+                err="review blocked — see review.log"
+            fi
         else
             err="phase '$failed' failed${hint}"
         fi
@@ -2891,7 +2953,9 @@ execute_task() {
         if [ -n "$issue_n" ]; then
             if [ "$pr_claimed" = 1 ]; then
                 if [ "$failed" = "review" ]; then
-                    tracker_pr_release "$repo" "$ship_pr_num" "$issue_kind" "CHANGES_REQUESTED"
+                    local review_release="blocked; needs human"
+                    [ "$(task_get "$repo" .review_outcome "$id")" = "CHANGES_REQUESTED" ] && review_release="CHANGES_REQUESTED"
+                    tracker_pr_release "$repo" "$ship_pr_num" "$issue_kind" "$review_release"
                 else
                     tracker_pr_release "$repo" "$ship_pr_num" "$issue_kind" "aborted: $err"
                 fi
@@ -2918,14 +2982,12 @@ execute_task() {
         [ -n "$pr_url" ] && task_set "$repo" "$id" --arg u "$pr_url" '.pr_url = $u'
     fi
 
-    # Release whichever lock is held. The verdict is recorded only when the review phase ran.
+    # Release with the observed verdict, never an approval synthesized from loop completion.
     if [ -n "$issue_n" ]; then
         if [ "$pr_claimed" = 1 ]; then
-            if [ "$review_ran" = 1 ]; then
-                tracker_pr_release "$repo" "$ship_pr_num" "$issue_kind" "APPROVED"
-            else
-                tracker_pr_release "$repo" "$ship_pr_num" "$issue_kind" "done (no review phase)"
-            fi
+            local review_release
+            review_release="$(task_get "$repo" .review_outcome "$id")"
+            tracker_pr_release "$repo" "$ship_pr_num" "$issue_kind" "${review_release:-done (no review phase)}"
         else
             tracker_release "$repo" "$issue_n" "$issue_kind" "aisdlc" "done"
         fi
@@ -3645,7 +3707,7 @@ aisdlc $VERSION — fire-and-forget queue for the AI SDLC pipeline
       --base <ref>      branch off this ref (default: origin/master, then origin/main)
       --phase <list>    subset of phases (default: all; see phases below)
       --issue <n>       queue issue #<n> as GH-<n>; claims it; phases: $ISSUE_PHASES
-      --no-pr           stop after qa; strips ship and review; diff and QA report saved
+      --no-pr           keep scope-check and verify; strip ship and review; save diff and QA report
       --plugin-dir      load the plugin from this checkout (repos without it installed)
       --force           queue despite a draft spec, open questions, or unmet depends-on (run-time depends-on gate is never bypassed)
 
@@ -3695,7 +3757,12 @@ Defaults resolve as: CLI flag > .aisdlc/config.json > environment > built-in. Wr
 config with /$PLUGIN_NAME:init, or by hand:
 
   .aisdlc/config.json   {"model":"haiku","budget":3,"base":"origin/main",
-                         "workers":4,"label":"$BUILTIN_LABEL","specs_dir":"$BUILTIN_SPECS_DIR"}
+                         "workers":4,"label":"$BUILTIN_LABEL","specs_dir":"$BUILTIN_SPECS_DIR",
+                         "verify":["make verify"]}
+
+Replace the example with your project's verification commands, one per string.
+When phases include verify, add requires a non-empty list even with --force or --no-pr.
+The runner reads the current list again before ship; a failed check stops the task.
 
 Optional: add archive_transcripts to suppress session file copies:
 
