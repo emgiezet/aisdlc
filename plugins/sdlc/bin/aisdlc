@@ -539,8 +539,20 @@ tracker_local_pr_release() {
 }
 
 tracker_github_pr_release() {
-    local repo="$1" n="$2" outcome="$3" slug
+    local repo="$1" n="$2" outcome="$3" slug label old
     slug="$(gh_repo_slug "$repo")"
+    case "$outcome" in
+        "blocked; needs human") label=blocked ;;
+        CHANGES_REQUESTED) label=changes-requested ;;
+        *) label="" ;;
+    esac
+    if [ -n "$label" ]; then
+        for old in review changes-requested merge-ready blocked; do
+            [ "$old" = "$label" ] && continue
+            gh api -X DELETE "repos/$slug/issues/$n/labels/$old" >/dev/null 2>&1 || true
+        done
+        gh api -X POST "repos/$slug/issues/$n/labels" -f "labels[]=$label" >/dev/null 2>&1 || true
+    fi
     gh api -X DELETE "repos/$slug/issues/$n/labels/in-progress" >/dev/null 2>&1 || true
     gh pr comment "$n" --repo "$slug" --body "$(printf '\360\237\244\226') /sdlc:aisdlc completed: $outcome. Lock released." >/dev/null 2>&1 || true
 }
@@ -1229,6 +1241,30 @@ run_claude_phase() {
     return $rc
 }
 
+# A review succeeds only with one explicit terminal verdict. NEEDS HUMAN wins even over
+# an earlier approval; quoted examples and verdicts followed by prose are not chain markers.
+review_outcome() {
+    awk '
+        { sub(/\r$/, "") }
+        /NEEDS HUMAN/ { blocked=1 }
+        /^```|^~~~/ { if (terminal) invalid=1; fenced=!fenced; next }
+        /^Verdict:/ {
+            count++
+            verdict=$0
+            if (fenced) invalid=1
+            terminal=1
+            next
+        }
+        terminal && $0 !~ /^[[:space:]]*$/ && $0 !~ /^(PR|Issue): #[0-9]+ \(.*\)$/ { invalid=1 }
+        END {
+            if (blocked || invalid || count != 1) print "BLOCKED"
+            else if (verdict == "Verdict: APPROVED") print "APPROVED"
+            else if (verdict == "Verdict: CHANGES_REQUESTED") print "CHANGES_REQUESTED"
+            else print "BLOCKED"
+        }
+    '
+}
+
 run_phase() {
     local repo="$1" id="$2" phase="$3" wt="$4" ticket="$5"
     local dir; dir="$(task_dir "$repo" "$id")"
@@ -1246,6 +1282,7 @@ run_phase() {
         task_set "$repo" "$id" --arg v "$("$runtime" --version 2>/dev/null | head -1 || true)" '.runtime_version = $v'
     fi
     phase_started="$(ts)"
+    [ "$phase" = "review" ] && task_set "$repo" "$id" '.review_outcome = "BLOCKED"'
     local guard_root
     if ! guard_root="$(guard_plugin_dir)"; then
         printf '[%s] %s FAILED — Slop Guard plugin unavailable; set SLOPGUARD_PLUGIN_DIR to its plugin root\n' \
@@ -1320,14 +1357,20 @@ run_phase() {
         return 1
     fi
 
-    # Review-specific outcome: CHANGES_REQUESTED means the task failed; worktree is kept.
+    # Never infer approval from a successful CLI exit or the absence of requested changes.
     if [ "$phase" = "review" ]; then
-        local review_result
-        review_result="$(jq -r '.result // empty' "$out" 2>/dev/null || true)"
-        if printf '%s' "$review_result" | grep -q 'Verdict: CHANGES_REQUESTED'; then
-            printf '[%s] review FAILED — Verdict: CHANGES_REQUESTED (blockers remain)\n' "$(ts)" >> "$log"
-            return 1
-        fi
+        local outcome
+        outcome="$(jq -r '.result // empty' "$out" 2>/dev/null | review_outcome)"
+        task_set "$repo" "$id" --arg v "$outcome" '.review_outcome = $v'
+        case "$outcome" in
+            APPROVED) ;;
+            CHANGES_REQUESTED)
+                printf '[%s] review FAILED — Verdict: CHANGES_REQUESTED (blockers remain)\n' "$(ts)" >> "$log"
+                return 1 ;;
+            *)
+                printf '[%s] review BLOCKED — NEEDS HUMAN or missing, invalid, non-final or contradictory verdict; see review.json\n' "$(ts)" >> "$log"
+                return 1 ;;
+        esac
     fi
 
     printf '[%s] %s ok (%s turns)\n' "$(ts)" "$phase" "$turns" >> "$log"
@@ -2672,7 +2715,7 @@ execute_task() {
 
     local log="$dir/run.log"
     task_set "$repo" "$id" --arg b "$branch" --arg w "$wt" --arg t "$(ts)" \
-        '.branch = $b | .worktree = $w | .started = $t | .attempts = ((.attempts // 0) + 1)'
+        '.branch = $b | .worktree = $w | .started = $t | .attempts = ((.attempts // 0) + 1) | .review_outcome = null'
     set_status "$repo" "$id" running
 
     printf '[%s] task %s (%s) base=%s branch=%s\n' "$(ts)" "$id" "$ticket" "$base" "$branch" >> "$log"
@@ -2734,7 +2777,7 @@ execute_task() {
     # Read the phase list up front rather than streaming it into the loop: whatever runs
     # inside must not be able to consume the list it is iterating over.
     local phase failed="" phase_list
-    local ship_pr_num="" ship_pr="" ship_pr_paren="" ship_result="" pr_claimed=0 review_ran=0
+    local ship_pr_num="" ship_pr="" ship_pr_paren="" ship_result="" pr_claimed=0
     phase_list="$(jq -r '.phases[]' "$(task_file "$repo" "$id")")"
     while read -r phase; do
         [ -n "$phase" ] || continue
@@ -2885,9 +2928,6 @@ execute_task() {
                 fi
             fi
         fi
-        if [ "$phase" = "review" ]; then
-            review_ran=1
-        fi
     done <<< "$phase_list"
 
     if [ -n "$failed" ]; then
@@ -2896,7 +2936,11 @@ execute_task() {
         [ "$failed" = "scope-check" ]              && hint=" (see scope-report.md)"
         [ "$failed" = "verify" ] && hint=" — see verify-report.md: $(task_get "$repo" .verify_failures "$id")"
         if [ "$failed" = "review" ]; then
-            err="review blockers remain"
+            if [ "$(task_get "$repo" .review_outcome "$id")" = "CHANGES_REQUESTED" ]; then
+                err="review blockers remain"
+            else
+                err="review blocked — see review.log"
+            fi
         else
             err="phase '$failed' failed${hint}"
         fi
@@ -2909,7 +2953,9 @@ execute_task() {
         if [ -n "$issue_n" ]; then
             if [ "$pr_claimed" = 1 ]; then
                 if [ "$failed" = "review" ]; then
-                    tracker_pr_release "$repo" "$ship_pr_num" "$issue_kind" "CHANGES_REQUESTED"
+                    local review_release="blocked; needs human"
+                    [ "$(task_get "$repo" .review_outcome "$id")" = "CHANGES_REQUESTED" ] && review_release="CHANGES_REQUESTED"
+                    tracker_pr_release "$repo" "$ship_pr_num" "$issue_kind" "$review_release"
                 else
                     tracker_pr_release "$repo" "$ship_pr_num" "$issue_kind" "aborted: $err"
                 fi
@@ -2936,14 +2982,12 @@ execute_task() {
         [ -n "$pr_url" ] && task_set "$repo" "$id" --arg u "$pr_url" '.pr_url = $u'
     fi
 
-    # Release whichever lock is held. The verdict is recorded only when the review phase ran.
+    # Release with the observed verdict, never an approval synthesized from loop completion.
     if [ -n "$issue_n" ]; then
         if [ "$pr_claimed" = 1 ]; then
-            if [ "$review_ran" = 1 ]; then
-                tracker_pr_release "$repo" "$ship_pr_num" "$issue_kind" "APPROVED"
-            else
-                tracker_pr_release "$repo" "$ship_pr_num" "$issue_kind" "done (no review phase)"
-            fi
+            local review_release
+            review_release="$(task_get "$repo" .review_outcome "$id")"
+            tracker_pr_release "$repo" "$ship_pr_num" "$issue_kind" "${review_release:-done (no review phase)}"
         else
             tracker_release "$repo" "$issue_n" "$issue_kind" "aisdlc" "done"
         fi

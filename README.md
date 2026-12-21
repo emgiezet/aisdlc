@@ -239,6 +239,10 @@ Phase lists accept commas and whitespace (including tabs and newlines); empty li
 
 ## 📦 Catalog
 
+[Review and QA materials](docs/ai-sdlc.md#review-and-qa-materials) come from the installed plugin,
+not a `skills/` copy in the PR. Missing rules or an invalid review outcome block approval and
+keep the worktree. Only an explicit final `Verdict: APPROVED` passes the queue's review gate.
+
 ### 🤖 Queueable commands
 
 Run unattended by `aisdlc run`, or by hand. They claim their work, act in an isolated worktree,
