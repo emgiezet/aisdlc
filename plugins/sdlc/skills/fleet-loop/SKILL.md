@@ -36,7 +36,7 @@ Each check is one command; a failure is reported to the user, not worked around.
 | tracker | `grep 'Tracker descriptor' .claude/sdlc.md` | none → run `/sdlc:init`; `pull` needs `local` or `github` |
 | tracker auth | `gh auth status` (github only) | nothing can be listed or claimed |
 | runtime | `command -v omp \|\| command -v claude` (`auto` takes the first) | phases cannot run |
-| verify commands | `jq .verify .aisdlc/config.json` | empty → every task ends `verify FAIL`, nothing ships |
+| verify commands | `jq -e '.verify \| type == "array" and length > 0 and all(type == "string" and test("\\S"))' .aisdlc/config.json` | invalid → `add`/`pull` refuses with exit 78 before any claim or model call |
 | claimable work | `"$AISDLC" pull --repo . --dry-run` | "nothing to pull" is a valid state, not an error |
 
 `--dry-run` prints the candidates and claims nothing. Read it before spending tokens.
@@ -70,7 +70,9 @@ and `"$AISDLC" inbox` and report one line per task that changed state. Task logs
 ## Stop and tell the user when
 
 - `gh` reports a rate limit or an auth failure
-- `verify FAIL` on every task — the config is wrong, not the work
+- exit 78 from `add`/`pull` — fix `.aisdlc/config.json` `verify`; do not retry another issue or bypass phases.
+  `loop` logs the refusal but keeps ticking: stop it instead of waiting for a different issue
+- `verify FAIL` after enqueue — read the report; commands may have changed since admission
 - the same task fails twice for the same reason (read `aisdlc logs <id>` first)
 - three consecutive ticks pull nothing: there is no work, stop polling
 
