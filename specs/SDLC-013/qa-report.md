@@ -1,10 +1,10 @@
 # QA report — SDLC-013
-Verdict: GAPS
+Verdict: PASS
 
 All eleven functional criteria have passing evidence. The live Codex UC-8 failure is fixed:
-existing `verify` bytes survive both defaults and version changes. The remaining gap is
-scope approval: the spec is still draft and the changes exceed its 130-added-line / 7-file
-budget. Neither the spec nor its budget was approved or waived by this run.
+existing `verify` bytes survive both defaults and version changes. On 2026-12-21,
+@emgiezet approved the specification and the budget overrun for #113. The approval
+covers the configuration writer and regression tests, not a change to project limits.
 
 ## Coverage
 
@@ -90,4 +90,3 @@ Earlier queue run: **37 passed, 0 failed**. The updated helper suite was rerun s
   `.graymatter` cache; the read-only comparison checks the original project files.
 - Running sandbox implementation phases or the sandbox's complete `make verify`; UC-11 was
   checked through admission as requested, not by running a paid worker.
-- Human spec approval or an updated change budget. Neither was modified.

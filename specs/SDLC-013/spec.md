@@ -1,7 +1,7 @@
 ---
 ticket: SDLC-013
 title: The queue's verify gate is never configured — init and update do not write `verify`, and add queues tasks certain to fail
-status: draft
+status: approved
 stacks: [bash, instructions]
 ---
 
@@ -39,6 +39,10 @@ Out:
 - Any change to phase order, `ALL_PHASES`, `ISSUE_PHASES` or `model_roles`.
 
 Change budget: 130 added lines, 7 files, 5 modules
+
+On 2026-12-21, @emgiezet approved this specification and the budget overrun for
+PR #113, including the configuration writer and regression coverage. This exception
+applies to this PR only; the original estimate and project limits remain unchanged.
 
 ## Context
 
