@@ -1,0 +1,184 @@
+#!/usr/bin/env bash
+# Sole config writer for init/update: derive verify, add absent defaults, optionally stamp.
+# Default: read-only JSON proposal. Existing values retain their original JSON bytes.
+set -uo pipefail
+
+fail() { printf 'verify-config: %s\n' "$1" >&2; exit 2; }
+write=0 defaults='{}' stamp='' stamping=0
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --write) write=1; shift ;;
+        --defaults|--stamp)
+            [ "$#" -ge 2 ] || fail "$1 needs a value"
+            if [ "$1" = "--defaults" ]; then defaults="$2"; else stamp="$2"; stamping=1; fi
+            shift 2 ;;
+        --*) fail "unknown option: $1" ;;
+        *) break ;;
+    esac
+done
+[ "$#" -le 1 ] || fail 'usage: verify-config [--write] [--defaults JSON] [--stamp VERSION] [project]'
+project="${1:-.}"
+config="$project/.aisdlc/config.json"
+profile="$project/.claude/sdlc.md"
+jq -e 'type == "object" and (has("verify") | not)' <<<"$defaults" >/dev/null 2>&1 ||
+    fail '--defaults must be an object without verify (derived only from the profile)'
+[ "$stamping" -eq 0 ] || [ -n "$stamp" ] || fail '--stamp needs a non-empty version'
+current='{}'
+if [ -f "$config" ]; then
+    jq -s -e 'length == 1 and (.[0] | type == "object")' "$config" >/dev/null 2>&1 ||
+        fail "$config is not a JSON object"
+    current="$(cat "$config")" || fail "cannot read $config"
+fi
+proposal="$(jq -n --argjson defaults "$defaults" --argjson current "$current" \
+    '$defaults | with_entries(select(.key as $key | $current | has($key) | not))')" ||
+    fail 'cannot build defaults proposal'
+if ! jq -e 'has("verify")' <<<"$current" >/dev/null; then
+[ -f "$profile" ] || fail "$profile not found"
+
+# Parse the profile's Markdown, not prose elsewhere in the file. Backticks delimit commands;
+# parentheses outside code are annotations (including alternative local tool invocations).
+commands="$(awk '
+function trim(s) { sub(/^[[:space:]]+/, "", s); sub(/[[:space:]]+$/, "", s); return s }
+function keep(s, all) {
+    s=trim(s)
+    if (s == "" || tolower(s) == "none" || s == "—" || s ~ /<[^>]*>/) return
+    if (all) whole[++nw]=s; else stack[++ns]=s
+}
+function cell(s, all,    i,ch,code,depth,cmd) {
+    code=0; depth=0; cmd=""
+    for (i=1; i<=length(s); i++) {
+        ch=substr(s,i,1)
+        if (ch == "`") {
+            if (code && depth == 0) keep(cmd,all)
+            code=!code; cmd=""; continue
+        }
+        if (code) { cmd=cmd ch; continue }
+        if (ch == "(") depth++
+        if (ch == ")" && depth > 0) depth--
+    }
+}
+function row(s,    i,ch,code,n) {
+    n=1; code=0; fields[n]=""
+    for (i=1; i<=length(s); i++) {
+        ch=substr(s,i,1)
+        if (ch == "\\" && substr(s,i+1,1) == "|") { fields[n]=fields[n] "|"; i++; continue }
+        if (ch == "`") code=!code
+        if (ch == "|" && !code) { fields[++n]=""; continue }
+        fields[n]=fields[n] ch
+    }
+    # Leading | makes the first field empty: stack, paths, lint, types, tests follow.
+    for (i=4; i<=6; i++) cell(fields[i],0)
+}
+{
+    # Strip HTML comments, even across lines, before classifying fields or commands.
+    line=$0; clean=""
+    while (length(line)) {
+        if (comment) {
+            at=index(line,"-->"); if (!at) { line=""; break }
+            line=substr(line,at+3); comment=0
+        } else {
+            at=index(line,"<!--"); if (!at) { clean=clean line; break }
+            clean=clean substr(line,1,at-1); line=substr(line,at+4); comment=1
+        }
+    }
+    if (clean ~ /^## /) active=(clean ~ /^## Stacks and verification[[:space:]]*$/)
+    if (!active) next
+    if (clean ~ /^- \*\*One command that runs everything:\*\*/) cell(clean,1)
+    if (clean ~ /^\|/) row(clean)
+}
+END {
+    if (nw) { for (i=1; i<=nw; i++) print whole[i] }
+    else { for (i=1; i<=ns; i++) print stack[i] }
+}' "$profile")" || fail "cannot read $profile"
+proposal="$(printf '%s\n' "$commands" | jq -R -s --argjson defaults "$proposal" \
+    '$defaults + {verify: (split("\n") | map(select(length > 0)))}')" || fail 'cannot build proposal'
+fi
+if jq -e --argjson current "$current" '($current + .).verify == []' <<<"$proposal" >/dev/null; then
+    printf 'verify-config: verify is empty; aisdlc add refuses verification tasks until it is set\n' >&2
+fi
+if [ "$stamping" -eq 1 ] &&
+    ! jq -e --arg stamp "$stamp" '.harness_version == $stamp' <<<"$current" >/dev/null; then
+    proposal="$(jq --arg stamp "$stamp" '. + {harness_version: $stamp}' <<<"$proposal")" ||
+        fail 'cannot build version proposal'
+fi
+if [ "$write" -eq 1 ] && [ "$(jq -c . <<<"$proposal")" != '{}' ]; then
+    mkdir -p "$project/.aisdlc" || fail "cannot create $project/.aisdlc"
+    tmp="$(mktemp -d "$project/.aisdlc/.verify-config.XXXXXX")" || fail 'cannot create config temporary directory'
+    trap 'rm -rf "$tmp"' EXIT
+    if [ -f "$config" ]; then
+        cp -p "$config" "$tmp/config" || fail "cannot copy $config"
+        # Locate top-level value spans lexically, not with regexes matching nested/quoted keys.
+        # jq decodes the key tokens (including Unicode escapes); awk alone copies original bytes.
+        LC_ALL=C awk '
+        { text=text $0 "\n" }
+        END {
+            depth=0; quoted=0; escaped=0; key=""; first=0
+            for (i=1; i<=length(text); i++) {
+                ch=substr(text,i,1)
+                if (quoted) {
+                    if (escaped) escaped=0
+                    else if (ch == "\\") escaped=1
+                    else if (ch == "\"") {
+                        quoted=0
+                        if (depth == 1 && !first) key=substr(text,token,i-token+1)
+                    }
+                    continue
+                }
+                if (depth == 1 && (ch == "," || ch == "}")) {
+                    if (first) {
+                        last=i-1
+                        while (substr(text,last,1) ~ /[[:space:]]/) last--
+                        printf "{\"key\":%s,\"first\":%d,\"last\":%d}\n",key,first,last
+                    }
+                    key=""; first=0
+                }
+                if (depth == 1 && key != "" && !first && ch != ":" && ch !~ /[[:space:]]/)
+                    first=i
+                if (ch == "\"") { quoted=1; token=i }
+                else if (ch == "{" || ch == "[") depth++
+                else if (ch == "}" || ch == "]") {
+                    depth--
+                    if (!depth) printf "{\"close\":%d}\n",i
+                }
+            }
+        }' "$config" > "$tmp/spans" || fail 'cannot locate config values'
+        jq -r --argjson proposal "$proposal" '
+            select(.key == "harness_version" and ($proposal | has("harness_version"))) |
+            "\(.first) \(.last)"
+        ' "$tmp/spans" > "$tmp/replace" || fail 'cannot locate version stamp'
+        jq -c --argjson current "$current" '
+            with_entries(select(.key as $key | $current | has($key) | not))
+        ' <<<"$proposal" > "$tmp/add" || fail 'cannot prepare absent keys'
+        jq -r '.close // empty' "$tmp/spans" > "$tmp/close" || fail 'cannot locate object end'
+        jq -c '.harness_version' <<<"$proposal" > "$tmp/stamp" || fail 'cannot prepare stamp'
+        # Read patch data from files: awk -v interprets backslash escapes in JSON strings.
+        # awk restores record newlines; suppress its final one if the source had none.
+        final_newline=0
+        [ -n "$(tail -c 1 "$config")" ] || final_newline=1
+        LC_ALL=C awk -v dir="$tmp" -v populated="$(jq 'length > 0' <<<"$current")" \
+            -v final_newline="$final_newline" '
+        BEGIN {
+            while ((getline line < (dir "/replace")) > 0) {
+                split(line,span," "); ends[span[1]]=span[2]
+            }
+            getline closing < (dir "/close")
+            getline added < (dir "/add"); added=substr(added,2,length(added)-2)
+            getline stamp < (dir "/stamp")
+        }
+        { text=text $0 "\n" }
+        END {
+            for (i=1; i<=length(text)-(final_newline ? 0 : 1); i++) {
+                if (i in ends) { printf "%s",stamp; i=ends[i]; continue }
+                if (i == closing && added != "") printf "%s%s",(populated == "true" ? "," : ""),added
+                printf "%s",substr(text,i,1)
+            }
+        }' "$config" > "$tmp/config" || fail 'cannot splice config values'
+    else
+        printf '%s\n' "$proposal" > "$tmp/config" || fail 'cannot write config'
+    fi
+    jq -s -e --argjson expected "$(jq -n --argjson current "$current" --argjson proposal "$proposal" \
+        '$current + $proposal')" 'length == 1 and .[0] == $expected' "$tmp/config" >/dev/null ||
+        fail 'spliced config does not match the proposal'
+    mv "$tmp/config" "$config" || fail "cannot write $config"
+fi
+printf '%s\n' "$proposal"

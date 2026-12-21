@@ -172,12 +172,57 @@ endpoint to check the inputs and tool lists, not to judge review quality.
 
 ### QA before humans
 
+When a queued review finishes, the local tracker records the recommendation in the lock-release
+comment. Releasing a lock is not permission to add a formal approval.
+
 `auto-qa` re-derives the use cases from the spec *before* reading the implementation. Reading the
 code first makes any reviewer — human or agent — agree with it. The verdict is the first line of
 the PR body, so a reviewer knows in one second whether this branch deserves the next ten minutes.
 
 `GAPS` must mean gaps. The moment `PASS` sometimes means "nearly", reviewers go back to reading
 every diff and the pipeline's value collapses.
+
+### Review and QA materials
+
+Install the SDLC plugin outside the worktree being reviewed. No `skills/` directory or `Skill`
+tool is required in the consumer project. The command passes absolute paths, not copies of
+the rules. Both normal and adversarial reviewers read the installed `code-review` checklist,
+severity scale and verdict rule. A specs-only diff uses the five spec lenses directly, without
+a code reviewer. Only HTTP routes and REST/OpenAPI changes need `rest-api-design`; GraphQL
+schemas and resolvers need `graphql-api-design`. A mixed change uses both.
+
+Review and QA use the verification table in `.claude/sdlc.md`. For missing or stale rows they
+follow the installed `dense-testing/references/ci-matrix.md` discovery guide. To diagnose a
+consumer installation, run these from the target worktree with `root` set to the absolute
+directory of the active SDLC plugin. Use the host-provided `CLAUDE_PLUGIN_ROOT` or
+`GROK_PLUGIN_ROOT`, the SessionStart root, or the installed command's parent plugin directory;
+never find a plugin by searching the reviewed checkout. An unavailable root blocks review.
+
+```bash
+"$root/bin/review-materials" spec
+"$root/bin/review-materials" code profile             # ordinary code
+"$root/bin/review-materials" code discover rest graphql
+"$root/bin/review-materials" qa discover
+```
+
+The helper resolves installation-directory aliases and executable symlink chains to the physical
+plugin root, which must be outside the reviewed Git worktree. Required plugin materials and
+`.claude/sdlc.md` in `profile` mode must be readable, nonempty regular files: a symlinked file
+or parent directory is rejected, including a profile link whose target stays in the worktree.
+Use a real profile file, not a link; `discover` is for missing/stale verification rows, not a
+fallback that silently bypasses an unreadable or redirected profile.
+
+The output names the files to read; it is not proof that checks passed. If a required file
+cannot be read, review stops with `NEEDS HUMAN` rather than approving, and a missing QA
+matrix is a blocking `GAPS`. Check the reported path and repair or reinstall the plugin.
+Do not add replacement rules to the PR.
+
+The queue accepts review only with one final standalone `Verdict: APPROVED` line (followed
+only by optional `PR:`/`Issue:` chain markers). Missing, unknown, contradictory, quoted or
+non-final verdicts and any `NEEDS HUMAN` fail closed, keep the worktree and release the PR lock
+as `blocked; needs human`, with no synthetic review. A valid `CHANGES_REQUESTED` also fails
+and keeps the worktree, but is recorded as changes-requested, not blocked. Command wrappers
+preserve this distinction and never replace a blocked result with an earlier approval.
 
 ### Cheap models are the target
 
@@ -273,8 +318,7 @@ Phases that run natively (`scope-check`, `verify`) add no entry.
 ## Queue configuration
 
 The queue runner reads per-repo defaults from `.aisdlc/config.json`, written by `/sdlc:init`.
-All settings can also be overridden by environment variable or by a flag on `aisdlc add`.
-Precedence for every setting: CLI flag > `.aisdlc/config.json` > environment variable > built-in default.
+Where overrides exist, precedence is CLI flag > `.aisdlc/config.json` > environment variable > built-in default.
 
 | Setting | Config key | Env variable | Default | Notes |
 |---------|------------|--------------|---------|-------|
@@ -284,6 +328,7 @@ Precedence for every setting: CLI flag > `.aisdlc/config.json` > environment var
 | workers | `workers` | `AISDLC_WORKERS` | `3` | Parallel workers for `aisdlc run` |
 | label | `label` | `AISDLC_LABEL` | `ai-sdlc` | PR label applied by ship |
 | specs dir | `specs_dir` | `AISDLC_SPECS_DIR` | `specs` | Root for spec files |
+| verification commands | `verify` | — | *(required for the verify phase)* | A non-empty array of shell commands, e.g. `["make verify"]`. `add` checks the list before scoring or claiming; `verify` runs the current commands in order in the task worktree. |
 | billing | `billing` | `AISDLC_BILLING` | `api` | `api` or `subscription` — see below |
 | runtime | `runtime` | `AISDLC_RUNTIME` | `auto` | `auto` (omp if installed, else claude — resolved at `add` and stored on the task), `omp` or `claude`. No installed runtime → `add` refuses |
 | model roles | `model_roles` | — | *(absent)* | Maps `smol`/`default`/`slow` roles to model names; see below. Absent = today's behaviour |
@@ -292,6 +337,29 @@ Precedence for every setting: CLI flag > `.aisdlc/config.json` > environment var
 | readiness min | `readiness_min` | — | `null` | Config-key only; absent or null disables add-time spec scoring. Set to an integer 0–100 to opt in; `aisdlc add` refuses specs that score below the threshold. Uses `model_roles.smol`. |
 | max open PRs | `max_open_prs` | `AISDLC_MAX_OPEN_PRS` | *(null — unlimited)* | Stop popping tasks when open PRs ≥ N; fail-closed on count error |
 | max run spend | `max_run_usd` | `AISDLC_MAX_RUN_USD` | *(null — unlimited)* | Stop popping tasks once run-wide API spend ≥ $X; all-subscription queues warn and ignore |
+
+`/sdlc:init` runs the installed `bin/verify-config --write .` after writing the profile.
+The helper derives `verify` from `.claude/sdlc.md`: prefer **One command that runs everything**;
+otherwise take each stack row's Lint → Types → Tests commands in order. Separate backticked
+commands in a cell become separate entries. Placeholders, `none`, `—`, blanks, HTML comments
+and parenthesized annotations (including alternative local commands) are ignored. Commands
+are read, never executed. No commands produces `[]` and a warning that admission is blocked.
+Init and update use `bin/verify-config` as their only config writer, including creation.
+`--defaults '<JSON>'` proposes only absent keys; omit `verify` because only the actual profile
+may supply it. `--write` applies the proposal after approval; without it the helper is read-only.
+An existing `verify` key contributes no proposal and retains its exact raw JSON value, including
+whitespace, quotes and escapes in `[]`, `null` or operator-supplied values. This holds when
+other defaults are missing and when `--stamp '<version>'` changes the harness version.
+The writer splices only absent members and the top-level version value, never serializes the
+existing object; other operator settings stay untouched. `/sdlc:update --check` never writes.
+Phase 7 stamps only after every planned change and required authentication/label operation
+succeeds; failures, refused writes and deferred changes leave the previous version recorded.
+
+`add` normalizes comma- and whitespace-separated phase lists once before admission and
+snapshotting; tabs and newlines work too. An explicit empty list, or one emptied by `--no-pr`,
+is refused. `--no-pr` removes ship and review, not scope-check or verify. Invalid verification
+configuration exits **78** before claims, readiness scoring or queue writes. `pull` stops on
+78 rather than retrying another issue; the fleet loop operator must fix the config.
 
 ### Run-admission caps
 
@@ -472,6 +540,7 @@ causes across the entire workflow.
 
 | Symptom | Real cause | Fix |
 |---------|-----------|-----|
+| `add` or `pull` refuses the `verify` configuration | Missing or empty array, or a blank or non-string entry | Set `verify` in `.aisdlc/config.json` to your project's checks. `/sdlc:update` proposes a missing key but preserves existing values. Neither `--force` nor `--no-pr` bypasses this check. |
 | PRs look fine, reviewers keep finding gaps | Specs describe intent, not observable results | `spec-authoring`: rewrite UCs so a test can read the result |
 | Agents drift into unrelated code | `Out:` scope is thin | Name the adjacent modules explicitly |
 | The same mistake in every task | Harness defect, not a model defect | Fix the playbook or rule; add an eval scenario for it |
@@ -497,10 +566,40 @@ Not a temporary list — these are the parts where being accountable is the job:
 - Deciding a test that contradicts the spec means the test is wrong, or the spec is.
 - Hard-to-reverse calls: schema shape, contract breaks, IAM, anything touching money or PII.
 - Applying infrastructure. Agents produce the plan; a person runs the apply.
-- Merging. `/sdlc:merge` checks the gates and squash-merges, but only when a person runs it; the
-  queue never does. A `merge-ready` label is a recommendation, not a decision.
+- Merging. Automated `APPROVED` is a comment and `merge-ready` is a recommendation.
+  You confirm the exact revision with your existing account. The queue never merges.
 - Evidence. Nothing a synthetic panel says, and nothing tagged `[ASSUMPTION]`, counts as evidence
   in a brief; only a person can gather what does.
+
+### Confirming a merge
+
+Run `/sdlc:update` on existing projects to refresh `review-pr`, `check-merge` and `merge-pr`
+together. Use your normal checkout and signed-in account. No separate user, signing key or
+system configuration is required.
+
+1. Run `/sdlc:merge 42` or `/sdlc:autopilot 42 --allow-merge`. Without the flag, autopilot
+   stops at `merge-ready`. `--dry-run` and `/sdlc:merge-buddy` never prompt or write.
+2. The helper checks the label, required CI, conflicts and latest QA report in order. Review
+   the repository, PR number, base, full head SHA and entry point in the system dialog.
+   Choose **Approve and squash** only if they match what you reviewed. **Cancel** is the default.
+   A chat reply, a PR comment or a flag cannot answer the dialog.
+3. The helper repeats the checks before writing. A changed request needs fresh confirmation.
+   GitHub approval and squash target the confirmed SHA. For your own PR, the helper posts a
+   comment instead of approving your own work. Branch protection still applies. For the local
+   tracker, check out a clean base first; approval is recorded only after the commit succeeds.
+   Local conflict checks need Git with `merge-tree --write-tree`.
+
+The confirmation runs on the machine executing the command: Zenity at `/usr/bin/zenity` on
+Linux or the system dialog through `/usr/bin/osascript` on macOS. If the dialog is unavailable,
+the session is headless, or you cancel, the helper stops before approval. Review and merge
+manually on the host instead. Use a trusted desktop and plugin installation. This check is for
+the SDLC workflow; it does not isolate other programs with access to your desktop or credentials.
+
+**Recovery:** The helper serializes attempts in `$(git rev-parse --absolute-git-dir)/aisdlc-merge/`.
+If the squash fails, it tries to dismiss only the approval it just created. If the result is
+uncertain, inspect `<pr>.pending.json`, the actual review and merge status, and, for local
+merges, the index and tracker. Reconcile any incomplete operation before removing its journal
+or a stale `lock` directory. Do not retry blindly or dismiss unrelated approvals.
 
 ## Host support
 
