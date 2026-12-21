@@ -36,6 +36,9 @@ help: ## Show this help
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | \
 		awk 'BEGIN {FS = ":.*?## "}; {printf "  %-16s %s\n", $$1, $$2}'
 
+TRIGGER_SCRIPTS := evals/harness/skill-triggers.sh evals/harness/skill_triggers_test.sh
+SCRIPTS += $(TRIGGER_SCRIPTS)
+
 validate: validate-slopguard ## Validate manifests, required files, and shell scripts
 	@echo "Validating JSON..."
 	@jq . $(MARKETPLACE_JSON) > /dev/null && echo "  ✓ marketplace.json"
@@ -166,6 +169,8 @@ validate: validate-slopguard ## Validate manifests, required files, and shell sc
 		shellcheck -S warning plugins/sdlc/bin/scribe-dispatch; \
 	fi
 	@evals/harness/run_test.sh
+	@if command -v shellcheck >/dev/null; then shellcheck -S warning $(TRIGGER_SCRIPTS); fi
+	@evals/harness/skill_triggers_test.sh
 	@if test -x plugins/sdlc/tests/run-tests; then \
 		echo "Running sdlc hook tests..."; \
 		plugins/sdlc/tests/run-tests; \
@@ -361,6 +366,10 @@ eval-dry: ## Spot-check the skill trigger eval sets locally (no API calls)
 			printf "  ✗ %-16s INVALID JSON\n" "$$name"; exit 1; \
 		fi; \
 	done
+
+.PHONY: skill-triggers
+skill-triggers: ## Opt-in, costs money: real Skill calls vs should_trigger — make skill-triggers MODEL=haiku [SKILL=task-router]
+	@evals/harness/skill-triggers.sh --model "$${MODEL:-}" $${SKILL:+--skill "$$SKILL"}
 
 templates: ## Copy raw templates into a project (no agent): make templates TARGET=~/code/app
 ifndef TARGET

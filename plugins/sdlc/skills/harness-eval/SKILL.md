@@ -103,6 +103,22 @@ breaks an existing test, a second stack, a spec whose UCs span both.
 Keep the fixture hermetic: no network, no `npm install`, no database. An eval that fails because
 a registry was unreachable teaches nothing about the harness.
 
+## Skill trigger sets
+
+`make eval-dry` checks the data offline. With `ANTHROPIC_API_KEY`, `make skill-triggers MODEL=haiku SKILL=task-router`
+pays for each example in the selected set. Claude Code sees the query in an empty project with
+only `Skill`. Compare calls to `should_trigger` once per case. A bare name that also belongs
+to a built-in is ambiguous unless the model explicitly calls the `sdlc:` skill too.
+
+| Expected | Called | Not called |
+|---|---|---|
+| Yes | TP: hit | FN: missed activation |
+| No | FP: unnecessary activation | TN: correct absence |
+
+Missing or interrupted observations are **unscorable**, never passes. JSONL keeps case IDs, skill
+names, labels, outcomes and comparison metadata (model, runtime, time and digests), not transcripts.
+Keep the `.manifest.json` companion for replay: partial, duplicate or mismatched runs fail.
+
 ## When a scenario legitimately cannot pass
 
 Some work genuinely needs the strongest model — dense algorithmic reasoning, a wide refactor,
