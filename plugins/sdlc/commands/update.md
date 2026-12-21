@@ -154,9 +154,9 @@ Then the directories and the exclude, all idempotent: the profile's specs direct
 
 Four checks, each one a line in the report and nothing more:
 
-1. **Router rows against playbook files.** Every destination in the `CLAUDE.md` Task Router must
-   exist under `.claude/playbooks/`. A dangling row sends every matching task to a file that is not
-   there — the single most expensive drift there is.
+1. **Router destinations.** Run `"${CLAUDE_PLUGIN_ROOT}/bin/router-check"` (read-only, Phase 1
+   plugin root). Report each `MISSING` file, `UNKNOWN` `/sdlc:` command, `NO-DEST` row or checker
+   error by name. Command rows and the final `Anything else` fallback need no playbook.
 2. **Playbook templates this version ships** (`ls ${CLAUDE_PLUGIN_ROOT}/templates/playbooks/`) that
    this repo has no counterpart for. Only worth adopting if the repo does that kind of work now;
    say which, and that `/sdlc:init` is what writes one.

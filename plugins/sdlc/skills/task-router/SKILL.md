@@ -49,8 +49,20 @@ left column as the task in the developer's words ("Change database schema or wri
 migration"), not as a category name ("Database"). The agent matches its task against that
 string, so it must read like a task.
 
-Every row names **one** destination — a playbook file or a command. A row pointing at three
-files is a row that will be half-read.
+Every row names **one** destination. A row pointing at three files will be half-read.
+
+| Destination | The cell holds | What must exist |
+|---|---|---|
+| File | `.claude/playbooks/<name>.md` or another relative `.md` path in backticks | That file in the project |
+| Command | run `/sdlc:<name> <args>` | `commands/<name>.md` in the installed plugin, regardless of arguments |
+| Fallback | The final `Anything else` row | No extra file: follow the root instructions and path-scoped rules |
+
+`/sdlc:init` and `/sdlc:update` run the installed plugin's `bin/router-check` to check these targets.
+Put the backtick-quoted file or `run` command first; command arguments and parenthesized examples
+are not destinations. Two explicit destinations outside those notes fail with `NO-DEST`.
+Keep the template's final fallback label and destination, or explicitly mark a translated
+fallback explanation with `<!-- router-check: fallback -->`. The marker needs an explanation
+and the final position; an empty or arbitrary last cell is `NO-DEST`, never an implicit fallback.
 
 State the closed-world rule in the root file explicitly: *read only the files this row
 names*. Without it, models helpfully open the neighbouring playbooks.
@@ -83,4 +95,7 @@ names*. Without it, models helpfully open the neighbouring playbooks.
 - [ ] Closed-world rule stated in the root file
 - [ ] Every playbook under 70 lines, names its rule files instead of restating them
 - [ ] No instruction appears in two tiers
-- [ ] `make project-init` copies every new playbook and rule into bootstrapped projects
+- [ ] Every referenced playbook exists; command and fallback rows need none
+- [ ] `/sdlc:init` writes project-specific instructions. If using `make templates TARGET=<dir>`
+      from a harness checkout instead, fill in the raw templates and write the rules yourself:
+      the placeholder rows remain and `.claude/rules/` starts empty.
