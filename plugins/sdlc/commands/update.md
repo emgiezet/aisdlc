@@ -81,9 +81,14 @@ comm -23 <(grep '^### ' "$repo" | sort) <(grep '^### ' "$tpl" | sort)   # local 
 - **Missing operations** are the bug. Copy each one **byte-for-byte** from the template — heading,
   body, `Returns:` line — and insert it in the template's order. A command that names an operation
   the file does not define fails at the worst moment, in an unattended phase.
-- **Operations present in both:** leave alone, always. The body may have been adapted to this
-  organisation's CLI, its API host or its label names, and that adaptation is the point of a
-  descriptor.
+- **Security migration, including existing headings:** compare `review-pr`, `check-merge` and
+  `merge-pr` together against the installed GitHub/local template. Replace legacy standalone
+  approve and unguarded merge bodies with the three template operations as one change.
+  `--check` only reports. For customised bodies show the diff and require explicit approval
+  even under `--yes`; if declined or unsupported, mark `INCOMPLETE`, disable merge and do
+  not stamp. Require the current installed `bin/merge-gate` with native confirmation.
+  Never run a merge to test the setup. Link **Confirming a merge** in `docs/ai-sdlc.md`.
+- **Other operations present in both:** preserve their local adaptations.
 - **Extras only in the repo copy:** report, never delete. A provider may have operations this
   harness does not ship.
 - **A descriptor file the profile names but that does not exist** → copy the whole template in, then
@@ -125,16 +130,20 @@ If `/sdlc:init --discovery` wrote a `## Definition of Ready` block, leave it exa
 ## Phase 4: Runner config and directories
 
 `.aisdlc/config.json` — the keys the queue runner resolves: `model`, `budget`, `base`, `workers`,
-`label`, `specs_dir`; optional `billing`, `runtime`, `model_roles`, `readiness_min`, `max_open_prs`
+`label`, `specs_dir`, `verify`; optional `billing`, `runtime`, `model_roles`, `readiness_min`, `max_open_prs`
 (null = unlimited), `max_run_usd` (null = unlimited) and `archive_transcripts`.
 
-- Add **absent** keys with the defaults `aisdlc help` prints, except `base`, which comes from this
-  repo: `git symbolic-ref --short refs/remotes/origin/HEAD` (fall back to the checked-out branch).
-  Leave `runtime` absent unless already pinned, as `/sdlc:init` does; absence selects `auto`.
-- **Never rewrite a value that is there.** A budget someone lowered on purpose stays lowered; a
-  `readiness_min` someone configured stays configured.
-- No `.aisdlc/config.json` at all → write one with those keys. The runner works without it; the
-  file exists so the defaults are visible and reviewable.
+- **Only `bin/verify-config` may write this config, including creation and Phase 7's stamp.**
+  Never use Write/Edit, jq output, or serialization of the whole config to change it.
+- Build a JSON object `<defaults>` from `aisdlc help` defaults, excluding `verify`, `runtime` and
+  `harness_version`; derive `base` with `git symbolic-ref --short refs/remotes/origin/HEAD`
+  (fall back to the checked-out branch). Never include a replacement for an operator value.
+- Run `"${CLAUDE_PLUGIN_ROOT}/bin/verify-config" --defaults '<defaults>' .` for the proposal.
+  It adds only absent keys; absent `verify` comes from this project's actual `.claude/sdlc.md`,
+  never help. Existing values, including `verify: []`, retain their exact raw JSON bytes.
+- In `--check`, show this read-only proposal and write nothing. Otherwise, after approval run
+  the identical command with `--write` before `--defaults`; this also handles an absent config.
+  Report empty `verify` as blocking `aisdlc add` for phases that include `verify`.
 
 Then the directories and the exclude, all idempotent: the profile's specs directory,
 `<specs>/briefs/`, and `/.aisdlc/` present in `.gitignore` or `.git/info/exclude`.
@@ -145,9 +154,9 @@ Then the directories and the exclude, all idempotent: the profile's specs direct
 
 Four checks, each one a line in the report and nothing more:
 
-1. **Router rows against playbook files.** Every destination in the `CLAUDE.md` Task Router must
-   exist under `.claude/playbooks/`. A dangling row sends every matching task to a file that is not
-   there — the single most expensive drift there is.
+1. **Router destinations.** Run `"${CLAUDE_PLUGIN_ROOT}/bin/router-check"` (read-only, Phase 1
+   plugin root). Report each `MISSING` file, `UNKNOWN` `/sdlc:` command, `NO-DEST` row or checker
+   error by name. Command rows and the final `Anything else` fallback need no playbook.
 2. **Playbook templates this version ships** (`ls ${CLAUDE_PLUGIN_ROOT}/templates/playbooks/`) that
    this repo has no counterpart for. Only worth adopting if the repo does that kind of work now;
    say which, and that `/sdlc:init` is what writes one.
@@ -171,11 +180,11 @@ and say which kind was detected.
 
 ## Phase 7: Stamp and report
 
-Stamp only outside `--check`, and only when every step above either applied cleanly or was a
-report-only finding:
-
+Stamp only outside `--check`, after every planned write landed and auth-check and label operations
+succeeded (or were inapplicable). Failed, refused or deferred changes mean `INCOMPLETE`: do not stamp.
+Report-only drift does not block. Use the same sole writer, preserving existing `verify` bytes:
 ```bash
-jq '.harness_version = "<installed>"' .aisdlc/config.json > /tmp/c.json && mv /tmp/c.json .aisdlc/config.json
+"${CLAUDE_PLUGIN_ROOT}/bin/verify-config" --write --stamp "<installed>" .
 ```
 
 Then, having re-read what you wrote:

@@ -3,9 +3,10 @@ name: harness-eval
 description: >
   Measure and tune the AI SDLC harness so the pipeline delivers on a cheap model — run
   scenario × model evals against the sandbox fixture, then fix the failing instruction rather
-  than raising the model tier. Use when a task only works on the expensive model, when adding
-  or changing a playbook or rule, when per-PR cost is climbing, or when writing a new eval
-  scenario.
+  than raising the model tier. Use when a task only works on the expensive model, when testing
+  a playbook or rule change across models, when cost per generated pull request is climbing,
+  or when writing an eval scenario. For sessions that load every convention or an oversized
+  CLAUDE.md that needs splitting into playbooks and rules, use task-router.
 ---
 
 # Harness Eval
