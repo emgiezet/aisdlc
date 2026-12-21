@@ -22,6 +22,7 @@
 #   branchswitch  implement runs `git checkout -b` and commits there, off the task branch
 #   detach-qa     qa detaches HEAD before committing its report
 #
+# AISDLC_STUB_REVIEW_RESULT: override review text verbatim, including an empty/malformed verdict.
 # AISDLC_STUB_READINESS: when set and the prompt is NOT a phase command (does not start with /),
 #   the stub returns the variable's value as the model result text verbatim (readiness JSON).
 #   This lets selftest exercise readiness_check without a real model.
@@ -53,17 +54,13 @@ result() {
     local ph sid obj
     ph="${prompt%% *}"; ph="${ph#/}"; sid="stub-${ph:-phase}"
     [ "${AISDLC_STUB:-ok}" = "nosid" ] && sid=""
-    if [ -n "$sid" ]; then
-        obj="$(printf '{"type":"result","subtype":"success","is_error":%s,"num_turns":%s,"result":"%s","session_id":"%s","total_cost_usd":%s}' \
-               "$1" "$2" "$3" "$sid" "$4")"
-        if [ "${AISDLC_STUB_JSON:-object}" = "array" ]; then
-            printf '[{"type":"system","subtype":"init","session_id":"%s"},%s]\n' "$sid" "$obj"
-        else
-            printf '%s\n' "$obj"
-        fi
+    obj="$(jq -cn --argjson err "$1" --argjson turns "$2" --arg text "$3" --arg sid "$sid" --argjson cost "$4" \
+        '{type:"result",subtype:"success",is_error:$err,num_turns:$turns,result:$text,total_cost_usd:$cost}
+         + (if $sid == "" then {} else {session_id:$sid} end)')"
+    if [ "${AISDLC_STUB_JSON:-object}" = "array" ]; then
+        printf '[{"type":"system","subtype":"init","session_id":"%s"},%s]\n' "$sid" "$obj"
     else
-        printf '{"type":"result","subtype":"success","is_error":%s,"num_turns":%s,"result":"%s","total_cost_usd":%s}\n' \
-            "$1" "$2" "$3" "$4"
+        printf '%s\n' "$obj"
     fi
 }
 
@@ -196,13 +193,15 @@ case "$prompt" in
                 --arg t "$ticket" --arg p "specs/$ticket/pr-body.md" --arg d "$_now" \
                 '{number:1,branch:$b,baseRefName:"master",title:$t,labels:[],state:"open",isDraft:false,createdAt:$d,verdict:null,reviews:[],body_path:$p,url:"local#1",author:"local-user",assignees:[],mergeCommit:null}' \
                 >> ".aisdlc/tracker/prs.jsonl"
-            result false 6 "stub ship done\\nPR: #1 (specs/$ticket/pr-body.md)" 0.05
+            result false 6 $'stub ship done\n'"PR: #1 (specs/$ticket/pr-body.md)" 0.05
         else
-            result false 6 "stub ship done\\nPR: #7 (specs/$ticket/pr-body.md)" 0.05
+            result false 6 $'stub ship done\n'"PR: #7 (specs/$ticket/pr-body.md)" 0.05
         fi
         ;;
     /review*)
-        result false 2 "Verdict: APPROVED" 0.02
+        result "${AISDLC_STUB_REVIEW_ERROR:-false}" "${AISDLC_STUB_REVIEW_TURNS:-2}" \
+            "${AISDLC_STUB_REVIEW_RESULT-Verdict: APPROVED}" 0.02
+        exit "${AISDLC_STUB_REVIEW_EXIT:-0}"
         ;;
     /triage*)
         issue_n="${ticket#GH-}"

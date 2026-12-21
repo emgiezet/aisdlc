@@ -201,6 +201,19 @@ functions that grew past CC 10 or CC 25; `verify` runs the
 every spec `UC-<n>` is named by a changed test and that no test was deleted or switched off (a
 deletion retired in `.claude/retired-tests` on the base passes), and ship does not run without its PASS.
 
+`/sdlc:init` uses the installed `bin/verify-config --write .` helper to set `verify` from the
+profile's all-in-one command or the stack checks. It splits multi-command cells, ignoring
+placeholders and annotations; no discovered commands means `[]` and a queue-blocking warning.
+For existing projects, `/sdlc:update` shows the helper's read-only proposal before approval.
+The helper is the only config writer in init/update: `--defaults '<JSON>'` adds absent settings,
+and `--stamp '<version>'` updates the version only after a complete, successful update.
+A present `verify` value is preserved byte-for-byte, even `[]`, while adding other defaults
+or changing the version. `--check` never writes, and failed or incomplete updates never stamp.
+If your phases include `verify`, `aisdlc add` requires a non-empty array of commands before
+claiming an issue or scoring a spec, even with `--no-pr` or `--force`; refusal exits 78.
+Phase lists accept commas and whitespace (including tabs and newlines); empty lists are refused.
+`--no-pr` removes only ship and review, keeping scope-check and verify when selected.
+
 ### Why it holds together
 
 - **The spec replaces the plan gate.** `/sdlc:implement` never asks a question: it resolves
@@ -213,8 +226,9 @@ deletion retired in `.claude/retired-tests` on the base passes), and ship does n
 - **QA and review run before a human does.** `auto-qa` re-derives the use cases from the spec
   *before* reading the code; `code-reviewer` reads the spec before the diff. `PASS`/`GAPS` is the
   first line of the PR; `APPROVED`/`CHANGES_REQUESTED` sets its label.
-- **Merging stays human.** `/sdlc:merge` checks the gates and squash-merges, but only when a person
-  runs it. The queue never merges.
+- **Merging stays human.** Automated `APPROVED` is a comment, not a formal approval.
+  `/sdlc:merge` asks you to [confirm the PR and SHA](docs/ai-sdlc.md#confirming-a-merge)
+  in a system dialog using your existing account. The queue never merges.
 - **Cost is bounded and recorded.** A per-phase spend cap, the actual cost in each task's record,
   and `/sdlc:retro` to rank what the harness cost, by cause.
 - **Evidence survives.** Every terminal task is archived locally before its worktree is removed:
@@ -224,6 +238,10 @@ deletion retired in `.claude/retired-tests` on the base passes), and ship does n
 
 
 ## 📦 Catalog
+
+[Review and QA materials](docs/ai-sdlc.md#review-and-qa-materials) come from the installed plugin,
+not a `skills/` copy in the PR. Missing rules or an invalid review outcome block approval and
+keep the worktree. Only an explicit final `Verdict: APPROVED` passes the queue's review gate.
 
 ### 🤖 Queueable commands
 
@@ -235,10 +253,10 @@ never ask, and end with a verdict and a chain marker.
 | `/sdlc:implement <T>` | Refuses anything not `approved`; one playbook; a test carrying each `UC-<n>` before its code; full CI matrix; `BLOCKED.md` rather than a broken finish. |
 | `/sdlc:qa <T>` | Independent verification: use cases re-derived from the spec, gaps closed, a browser pass with screenshots for UI use cases when a browser is configured, `qa-report.md` with `PASS`/`GAPS`. |
 | `/sdlc:ship <T> [--docs]` | Draft PR with the verdict and riskiest changes up front, a visual Change map (mermaid module graph + before/after UC table), QA report as a comment, label `review`. `--docs` ships a documentation-only branch without a spec. |
-| `/sdlc:review <pr#> [--autofix] [--adversarial]` | Spec-first review in an isolated worktree: blocker/major/minor/nit, `APPROVED` or `CHANGES_REQUESTED`, pipeline label. With `--adversarial` (or profile `review-adversarial: true`): a second independent pass; stricter verdict wins. On its own PRs an autofix loop — conflicts, then findings, then CI — with new commits only. |
+| `/sdlc:review <pr#> [--autofix] [--adversarial]` | Spec-first review in an isolated worktree: blocker/major/minor/nit, `APPROVED` or `CHANGES_REQUESTED`, pipeline label. `--adversarial` (or profile `review-adversarial: true`) adds a [fresh, commit-first pass](docs/ai-sdlc.md#independent-review-passes) without shared reviewer memory. The stricter verdict wins. Autofix uses new commits only. |
 | `/sdlc:fix-pr <pr#> [--ci-only]` | Drives one PR to `merge-ready`: base merge, review + autofix, CI stabilisation that classifies each red check (`real-bug` / `test-bug` / `flake` / `infra`) and never weakens one. |
 | `/sdlc:continue <T\|pr#>` | Resumes a `BLOCKED.md`, a `changes-requested` review, or a PR with no plan, then re-runs implement → qa. |
-| `/sdlc:autopilot <pr#> [--allow-merge]` | Diagnoses a PR's state and runs the right chain of the commands above. Never merges without the flag. |
+| `/sdlc:autopilot <pr#> [--allow-merge]` | Diagnoses and repairs a PR. Stops at `merge-ready`; the flag asks for confirmation before approval and squash. |
 | `/sdlc:review-prs` | Sweeps every unreviewed open PR, newest first, claim-aware. |
 | `/sdlc:triage <n>` · `/sdlc:root-cause <n>` | Read-only: is the bug real and unfixed (`NO_ACTION_NEEDED` / `BUG` / `FEATURE`); writes the bugfix spec from Expected/Actual; locates the minimal change surface. |
 | `/sdlc:fix-issue <n>` | The whole bug chain under one claim lock: triage → root-cause → implement → qa → ship → review. |

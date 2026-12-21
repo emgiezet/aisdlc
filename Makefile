@@ -13,7 +13,7 @@ SANDBOX_DIR := $(or $(TMPDIR),/tmp)/aisdlc-sandbox
 # Pass --strict to validate-configs in CI (GitHub Actions sets CI=true automatically).
 CONFIG_STRICT := $(if $(CI),--strict,)
 SCRIPTS := plugins/sdlc/hooks/run-hook.cmd plugins/sdlc/hooks/session-start \
-           plugins/sdlc/hooks/guard plugins/sdlc/bin/aisdlc \
+           plugins/sdlc/hooks/guard plugins/sdlc/bin/aisdlc plugins/sdlc/bin/merge-gate \
            evals/harness/run.sh evals/harness/run_test.sh evals/harness/selftest.sh \
            evals/harness/stub-claude evals/harness/stub-gh
 COMMANDS := init update slopguard-setup spec decompose mockup implement qa ship \
@@ -21,6 +21,7 @@ COMMANDS := init update slopguard-setup spec decompose mockup implement qa ship 
             issue triage root-cause fix-issue \
             brainstorm discover synthetic-users backlog ux-shape ux-setup chart \
             test-env integration-tests verify-map ux-review retro arch-review
+SCRIPTS += plugins/sdlc/bin/review-materials
 SKILLS := spec-authoring task-router dense-testing harness-eval pipeline-contracts code-review discovery architecture-review rest-api-design graphql-api-design security-review agent-orchestration fleet-loop
 AGENTS := auto-qa code-reviewer sdlc-scribe
 PLAYBOOKS := api-endpoint db-change ui-feature service infra-change testing graphql-api
@@ -28,6 +29,7 @@ TRACKERS := TEMPLATE github local
 BROWSERS := TEMPLATE playwright agent-browser
 SCRIPTS += plugins/sdlc/bin/scribe-dispatch
 VERIFY := TEMPLATE feature-TEMPLATE
+SCRIPTS += plugins/sdlc/bin/verify-config evals/harness/verify_config_test.sh
 
 help: ## Show this help
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | \
@@ -142,15 +144,19 @@ validate: validate-slopguard ## Validate manifests, required files, and shell sc
 	@grep -rl 'TODO: SDLC-' plugins/sdlc/templates/browsers/ > /dev/null 2>&1 \
 		&& (echo "  ✗ browser descriptor still has TODO bodies" && exit 1) \
 		|| echo "  ✓ browser descriptors have no TODO bodies"
+	@if command -v shellcheck > /dev/null 2>&1; then \
+		shellcheck -S warning plugins/sdlc/bin/verify-config evals/harness/verify_config_test.sh; \
+	fi
 	@echo "Checking shell scripts..."
 	@for s in $(SCRIPTS); do \
 		bash -n "$$s" || (echo "  ✗ $$s SYNTAX ERROR" && exit 1); \
 		test -x "$$s" || (echo "  ✗ $$s NOT EXECUTABLE" && exit 1); \
 		echo "  ✓ $$s"; \
 	done
+	@if command -v shellcheck > /dev/null 2>&1; then shellcheck -S warning plugins/sdlc/bin/review-materials; fi
 	@command -v shellcheck > /dev/null 2>&1 && \
 		(shellcheck -S warning plugins/sdlc/hooks/guard plugins/sdlc/hooks/session-start \
-		            plugins/sdlc/bin/aisdlc evals/harness/run.sh evals/harness/run_test.sh \
+		            plugins/sdlc/bin/aisdlc plugins/sdlc/bin/merge-gate evals/harness/run.sh evals/harness/run_test.sh \
 		            evals/harness/selftest.sh evals/harness/stub-claude evals/harness/stub-gh \
 		            && echo "  ✓ shellcheck clean") || \
 		echo "  – shellcheck not installed, skipped"
@@ -329,6 +335,8 @@ sandbox: ## Instantiate the eval sandbox with its approved specs → $(SANDBOX_D
 		git config user.email sandbox@localhost && git config user.name "aisdlc sandbox" && \
 		git add -A && git commit -q -m "chore: sandbox baseline with approved specs" && \
 		git update-ref refs/remotes/origin/main HEAD
+	@mkdir -p "$(SANDBOX_DIR)/.aisdlc"
+	@printf '%s\n' '{"verify":["make verify"]}' > "$(SANDBOX_DIR)/.aisdlc/config.json"
 	@echo "Sandbox ready at $(SANDBOX_DIR)"
 	@echo "  approved specs: $$(ls $(SANDBOX_DIR)/specs | tr '\n' ' ')"
 	@echo ""

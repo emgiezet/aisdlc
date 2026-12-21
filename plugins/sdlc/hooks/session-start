@@ -40,6 +40,7 @@ A spec is the only approval point: /${NAME}:spec <TICKET> → a human flips stat
 /${NAME}:implement → /${NAME}:qa → /${NAME}:ship → /${NAME}:review <pr#>. Queue it unattended with
 aisdlc add <TICKET>. Every other command is listed under /${NAME}: and documented in .claude/sdlc.md.
 
+SDLC plugin root: ${CLAUDE_PLUGIN_ROOT} (review and QA use its bin/review-materials).
 Skills load by name: spec-authoring, task-router, dense-testing, code-review, security-review,
 pipeline-contracts, discovery, architecture-review, rest-api-design, graphql-api-design, harness-eval,
 agent-orchestration.
@@ -88,7 +89,8 @@ Harness:          /${NAME}:retro — rank what the runs cost, by cause
                   /${NAME}:slopguard-setup [--check] — install Slop Guard and the linters this repo's stacks need (offered by init)
 Architecture:     /${NAME}:arch-review <EPIC|path> — grade a planned architecture against its traffic profile, availability tier and RPO/RTO
 
-Skills (load with the Skill tool):
+SDLC plugin root: ${CLAUDE_PLUGIN_ROOT} (review and QA use its bin/review-materials).
+Skills (Skill tool where available; agents use Read on supplied absolute paths):
 - spec-authoring      — the UC table format: atomic, observable, stably-numbered criteria
 - task-router         — keeping CLAUDE.md small: router table, playbooks, path-scoped rules
 - dense-testing       — density floors, UC ids in test names, and what must never be weakened
