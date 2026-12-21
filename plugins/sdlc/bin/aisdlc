@@ -35,6 +35,7 @@ PLUGIN_NAME="$(manifest_field name)";  [ -n "$PLUGIN_NAME" ] || PLUGIN_NAME="sdl
 
 ALL_PHASES="implement qa scope-check verify ship review"
 ISSUE_PHASES="triage root-cause implement qa scope-check verify ship review"
+EX_CONFIG=78
 
 # Built-in defaults. Precedence: CLI flag > .aisdlc/config.json > environment > these.
 BUILTIN_MODEL="sonnet"
@@ -691,7 +692,7 @@ cmd_add() {
     # Empty means "not given on the command line" — resolve_default fills these in once the
     # repo is known, since the config file lives inside it.
     local ticket="" repo="." model="" budget="" base="" phases="" billing="" runtime=""
-    local no_pr=0 plugin_dir=0 force=0 issue_n=""
+    local no_pr=0 plugin_dir=0 force=0 issue_n="" phases_set=0
 
     while [ $# -gt 0 ]; do
         case "$1" in
@@ -699,7 +700,7 @@ cmd_add() {
             --model)      model="$2"; shift 2 ;;
             --budget)     budget="$2"; shift 2 ;;
             --base)       base="$2"; shift 2 ;;
-            --phase|--phases) phases="$(printf '%s' "$2" | tr ',' ' ')"; shift 2 ;;
+            --phase|--phases) phases="$2"; phases_set=1; shift 2 ;;
             --no-pr)      no_pr=1; shift ;;
             --plugin-dir) plugin_dir=1; shift ;;
             --force)      force=1; shift ;;
@@ -714,12 +715,31 @@ cmd_add() {
     # --issue sets the ticket (GH-<n>) and uses ISSUE_PHASES by default.
     if [ -n "$issue_n" ]; then
         ticket="GH-${issue_n}"
-        [ -n "$phases" ] || phases="$ISSUE_PHASES"
+        [ "$phases_set" -eq 1 ] || phases="$ISSUE_PHASES"
     fi
 
     [ -n "$ticket" ] || die "usage: aisdlc add <TICKET> [--repo .] [--model sonnet] [--budget 5] [--runtime auto|claude|omp]"
 
     repo="$(resolve_repo "$repo")"
+    [ "$phases_set" -eq 1 ] || [ -n "$phases" ] || phases="$ALL_PHASES"
+    # Canonicalize once: admission, model snapshots and workers must see identical tokens.
+    phases="$(printf '%s' "$phases" | tr ',[:space:]' ' ' | awk '{$1=$1; print}')"
+    [ -n "$phases" ] || die "--phases must name at least one phase" "$EX_CONFIG"
+    # --no-pr removes both ship and review, never verify.
+    if [ "$no_pr" -eq 1 ]; then
+        local p="" ph
+        for ph in $phases; do
+            case "$ph" in ship|review) ;; *) p="${p:+$p }$ph" ;; esac
+        done
+        phases="$p"
+        [ -n "$phases" ] || die "--no-pr leaves no phases to run" "$EX_CONFIG"
+    fi
+    # Reject before claims, readiness scoring or queue writes.
+    if [[ " $phases " == *" verify "* ]]; then
+        jq -e '.verify | type == "array" and length > 0 and all(type == "string" and test("\\S"))' \
+            "$(state_dir "$repo")/config.json" >/dev/null 2>&1 \
+            || die '.aisdlc/config.json: set "verify" to a non-empty array of project verification commands (one non-blank string per command)' "$EX_CONFIG"
+    fi
     init_state "$repo"
 
     model="$(resolve_default "$repo" model "$model" "${AISDLC_MODEL:-}" "$BUILTIN_MODEL")"
@@ -729,7 +749,6 @@ cmd_add() {
         || die "billing must be 'api' or 'subscription' (got '$billing')"
     base="$(resolve_default "$repo" base "$base" "${AISDLC_BASE:-}" "")"
     [ -n "$base" ] || base="$(detect_base "$repo")"
-    [ -n "$phases" ] || phases="$ALL_PHASES"
     runtime="$(resolve_default "$repo" runtime "$runtime" "${AISDLC_RUNTIME:-}" "$BUILTIN_RUNTIME")"
     check_runtime "$runtime"
     local runtime_note=""
@@ -785,15 +804,6 @@ cmd_add() {
                 fi
             fi
         fi
-    fi
-
-    # --no-pr removes both ship and review.
-    if [ "$no_pr" -eq 1 ]; then
-        local p="" ph
-        for ph in $phases; do
-            case "$ph" in ship|review) ;; *) p="${p:+$p }$ph" ;; esac
-        done
-        phases="$p"
     fi
 
     local id slug is_issue_flag
@@ -945,6 +955,8 @@ cmd_pull() {
     for n in "${candidates[@]}"; do
         if ( cmd_add --issue "$n" --repo "$repo" "${pass[@]}" ); then
             return 0
+        elif [ "$?" -eq "$EX_CONFIG" ]; then
+            return "$EX_CONFIG"  # repository-wide refusal, not a lost claim
         fi
         say "pull: #$n not taken — trying the next candidate"
     done
@@ -3645,7 +3657,7 @@ aisdlc $VERSION — fire-and-forget queue for the AI SDLC pipeline
       --base <ref>      branch off this ref (default: origin/master, then origin/main)
       --phase <list>    subset of phases (default: all; see phases below)
       --issue <n>       queue issue #<n> as GH-<n>; claims it; phases: $ISSUE_PHASES
-      --no-pr           stop after qa; strips ship and review; diff and QA report saved
+      --no-pr           keep scope-check and verify; strip ship and review; save diff and QA report
       --plugin-dir      load the plugin from this checkout (repos without it installed)
       --force           queue despite a draft spec, open questions, or unmet depends-on (run-time depends-on gate is never bypassed)
 
@@ -3695,7 +3707,12 @@ Defaults resolve as: CLI flag > .aisdlc/config.json > environment > built-in. Wr
 config with /$PLUGIN_NAME:init, or by hand:
 
   .aisdlc/config.json   {"model":"haiku","budget":3,"base":"origin/main",
-                         "workers":4,"label":"$BUILTIN_LABEL","specs_dir":"$BUILTIN_SPECS_DIR"}
+                         "workers":4,"label":"$BUILTIN_LABEL","specs_dir":"$BUILTIN_SPECS_DIR",
+                         "verify":["make verify"]}
+
+Replace the example with your project's verification commands, one per string.
+When phases include verify, add requires a non-empty list even with --force or --no-pr.
+The runner reads the current list again before ship; a failed check stops the task.
 
 Optional: add archive_transcripts to suppress session file copies:
 
