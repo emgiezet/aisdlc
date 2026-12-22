@@ -7,7 +7,7 @@
 
 <p align="center">
   <a href="https://skills.sh/emgiezet/aisdlc"><img src="https://img.shields.io/badge/install%20via-npx%20skills-blue.svg" alt="Install via npx skills" /></a>
-  <a href=".claude-plugin/marketplace.json"><img src="https://img.shields.io/badge/claude%20code%20plugin-0.2.0-8A2BE2.svg" alt="Claude Code plugin 0.2.0" /></a>
+  <a href="https://github.com/emgiezet/aisdlc/releases/latest"><img src="https://img.shields.io/github/v/release/emgiezet/aisdlc" alt="Latest aisdlc release" /></a>
   <a href=".github/workflows/validate.yml"><img src="https://github.com/emgiezet/aisdlc/actions/workflows/validate.yml/badge.svg" alt="Validate" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green.svg" alt="License: MIT" /></a>
 </p>
@@ -47,11 +47,12 @@ specs and tests the way this harness expects. Drop `--skill '*'` to cherry-pick.
 
 See `install.sh` (or run it) for the exact per-host steps.
 
-**Queue runner — Claude Code only:**
+**Queue runner (omp or Claude Code):** run this from the root of your aisdlc checkout.
+If you already have `aisdlc` on your `PATH`, see [Update the CLI symlink](#update-the-cli-symlink).
 
 ```bash
-# requires the claude CLI; does not work with Codex or Grok
-ln -s ~/.claude/plugins/marketplaces/aisdlc/plugins/sdlc/bin/aisdlc ~/.local/bin/aisdlc
+mkdir -p "$HOME/.local/bin"
+ln -s "$PWD/plugins/sdlc/bin/aisdlc" "$HOME/.local/bin/aisdlc"
 ```
 
 To use the independent [Slop Guard repository](https://github.com/emgiezet/slopguard)
@@ -133,13 +134,68 @@ Two halves, updated separately: **the harness** — commands, skills, templates 
 | Claude Code | `/plugin update sdlc@aisdlc` |
 | Codex | `codex plugin marketplace upgrade` for a git source; `git -C <checkout> pull` for a local path |
 | Grok | `git -C <checkout> pull`, then reinstall from `/plugins` |
-| omp | `omp plugin upgrade sdlc@aisdlc` |
+| omp | [Refresh the marketplace and upgrade the installed plugins](#upgrade-omp-plugins) |
 
-**Is there a newer one?** `aisdlc version --check` reads the published version straight from the
-marketplace manifest on GitHub (`raw.githubusercontent.com`, 5s timeout, no token, no telemetry)
-and prints `current`, `update available` with the command for each host, or `unreachable` when
-offline. `/sdlc:update` runs the same comparison in its first phase, reports it, and proceeds
-either way — syncing your repo to the plugin you actually have installed is correct regardless.
+### Upgrade omp plugins
+
+Run `omp plugin marketplace list` to find the `aisdlc` source and `omp plugin list` to see
+which plugins you installed. A local marketplace reads files from the listed directory.
+Upgrading the plugin alone can leave you on an old version if that checkout is out of date.
+
+- **Same directory:** for a clean checkout tracking `main`, run `git -C /path/to/aisdlc pull --ff-only`.
+  Then run `omp plugin marketplace update aisdlc`. For a remote marketplace, just run the latter.
+- **New directory or pinned release:** if the source is a working branch or a previous release
+  tag, leave it alone. Choose a [release tag](https://github.com/emgiezet/aisdlc/releases/latest)
+  and clone it into a fresh directory. Keep the old path handy in case you need to restore it.
+
+```bash
+tag=v0.20.1  # example; use the tag you want
+root="${XDG_DATA_HOME:-$HOME/.local/share}/aisdlc/releases/$tag"
+git clone --depth 1 --branch "$tag" https://github.com/emgiezet/aisdlc.git "$root"
+```
+
+Only after the clone succeeds, switch the existing `aisdlc` registration. Omp won't accept
+two sources with the same name. Removing the registration leaves installed plugins in place.
+If adding the new source fails, add the old path back before continuing.
+
+```bash
+omp plugin marketplace remove aisdlc && omp plugin marketplace add "$root"
+```
+
+For either route, upgrade each installed plugin. Skip the second command if you don't use
+`slop-guard@aisdlc`. The plugins have independent versions. This does not update the separate
+`slopguard` CLI installed with `uv`.
+
+```bash
+omp plugin upgrade sdlc@aisdlc
+omp plugin upgrade slop-guard@aisdlc
+omp plugin list
+```
+
+**Restart omp** to load the updated commands, skills and hooks. Compare both installed versions
+with the release notes. The `aisdlc` executable on your `PATH` may still point elsewhere.
+
+### Update the CLI symlink
+
+If your checkout moved, set `root` to its new absolute path (the tagged clone above already
+sets it). Check `command -v aisdlc` first. For the quickstart layout, update only an existing
+symlink, never a package-managed executable:
+
+```bash
+cli="$HOME/.local/bin/aisdlc"
+if [ -L "$cli" ] && [ -n "${root:-}" ] && [ -x "$root/plugins/sdlc/bin/aisdlc" ]; then
+  ln -sfn "$root/plugins/sdlc/bin/aisdlc" "$cli"
+fi
+command -v aisdlc
+aisdlc version --check
+```
+
+If the version is still old, check which directory comes first on `PATH`. `aisdlc version --check`
+compares the runner with the marketplace manifest on GitHub, not with omp's plugin cache.
+Offline it still prints the local version. `/sdlc:update` makes the same check and continues
+with the installed plugin even if GitHub is unreachable.
+
+### Update each project
 
 No plugin manager touches your router, playbooks, rules, profile or descriptors — a silent rewrite
 of your agent configuration is precisely what you do not want. The price of that guarantee is
