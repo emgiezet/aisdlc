@@ -24,12 +24,18 @@ against the base ref is empty, say so and stop — there is nothing to verify ye
 
 ## Phase 1: Independent verification
 
-**Subagent mode:** dispatch the `auto-qa` agent with the ticket id, the spec path, and the
-diff base. It reads the spec before the code deliberately, so do not pre-digest the
-implementation for it in the prompt.
+Resolve the matrix in the target worktree with `"$root/bin/review-materials" qa profile`.
+Use `qa discover` instead if the profile's verification rows are missing or stale. `$root`
+is the host's absolute SDLC plugin directory (`CLAUDE_PLUGIN_ROOT`, `GROK_PLUGIN_ROOT`,
+SessionStart root or installed command's parent plugin), never a path discovered in the worktree.
+Use the returned absolute `matrix` path in both modes. If resolution or reading fails,
+record the exact error under **Not verified** as blocking `GAPS`, never infer a pass.
+
+**Subagent mode:** dispatch `auto-qa` with ticket id, spec path, diff base and
+`Matrix: <absolute matrix path>`. Do not pre-digest the implementation for it.
 
 **Inline mode:** follow the `auto-qa` agent's order of work yourself — spec first, then diff,
-then tests, then run everything, then hand-verify the UCs no test covers. The order is the
+then tests, then read `matrix` and run the checks, then hand-verify uncovered UCs. The order is the
 method; reading the implementation first makes you agree with it.
 
 Either way the output is a UC×test matrix, real suite output, and a findings list.

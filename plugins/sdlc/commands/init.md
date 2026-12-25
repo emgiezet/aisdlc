@@ -6,7 +6,7 @@ allowed-tools: Bash, Read, Write, Edit, Grep, Glob, Agent, SlashCommand
 # /sdlc:init
 
 The rest of the pipeline assumes three things exist: a **router** that sends each task to one
-playbook, **rules** that attach by path, and a **profile** recording what this repo actually has.
+destination, **rules** that attach by path, and a **profile** recording what this repo actually has.
 This command produces them by reading *this* repository — not by copying someone else's
 conventions, which is the failure mode that makes generic harnesses useless.
 
@@ -86,9 +86,9 @@ Report the survey as a compact summary. Flag every fact you could not establish.
 
 Present, for approval, before writing anything:
 
-1. **The router table** — one row per task type from the survey, in the developer's words, each
-   pointing at exactly one playbook. Under 12 rows. Say which template each playbook derives from,
-   and which rows are new playbooks you would write from scratch.
+1. **The router table** — under 12 rows, one destination per task in the developer's words.
+   Name the template for each playbook or say it is new. Keep the template's `run /sdlc:…` rows
+   and final `Anything else` fallback; neither needs a playbook.
 2. **The rules files** — one per stack, with the verification block you discovered.
 3. **The invariants** — six to eight, drawn from what this repo evidently already believes (its
    commit message style, its branch protection, its error conventions). Do not invent rules nobody
@@ -130,9 +130,9 @@ Router near the top, and leave the rest alone.
 - `AGENTS.md` — copied from `templates/AGENTS.md`. This file is what makes the repository
   discoverable to Codex: without it a Codex agent has no instruction hierarchy to follow. Write it
   immediately after `CLAUDE.md` so both entry points land together.
-- `.claude/playbooks/<name>.md` — one per router row, from the matching template, rewritten with
-  this repo's real directories, real layering, and real verification commands. ≤ 70 lines each.
-  Delete template steps that do not apply here rather than leaving a hedge.
+- `.claude/playbooks/<name>.md` — one per distinct playbook path, never for a command or fallback.
+  Rewrite the matching template with this repo's directories, layering and verification commands.
+  ≤ 70 lines each. Drop steps that do not apply.
 - `.claude/rules/<stack>.md` — `paths:` frontmatter, this stack's conventions as observed in the
   code, and a copy-pasteable verification block at the end. ≤ 70 lines each.
 - `.claude/sdlc.md` — from `templates/sdlc.md`, every field (test-tier table too) answered, `none`
@@ -143,15 +143,15 @@ Router near the top, and leave the rest alone.
 - **Verification map** stays `none` here. It describes how to drive a *running* app, which this
   command cannot observe from a static checkout — `/sdlc:verify-map` writes it, later, by
   launching the app and driving one feature.
-- `.aisdlc/config.json` — runner defaults: `{"model", "budget", "base", "workers", "label",
-  "specs_dir", "billing", "readiness_min": null, "max_open_prs": null, "max_run_usd": null}`,
-  plus `"harness_version"` from `${CLAUDE_PLUGIN_ROOT}/.claude-plugin/plugin.json`, which
-  `/sdlc:update` compares to find stale generated files. Pick `base` from the default branch.
-  `"billing": "subscription"` under a Claude Pro/Max plan (no per-token cost: the queue omits
-  the spend cap and records `cost_usd: null`, not a misleading zero); else omit it or `"api"`.
-  Leave `"runtime"` out — `auto` runs omp if installed, else claude; pin `"claude"` or `"omp"`
-  only for, say, a CI stage. `"archive_transcripts": "off"` keeps transcripts out of the archive.
-  The `null` keys mean disabled/unlimited until given a threshold. Never overwrite an operator's value.
+- `.aisdlc/config.json` — build `<defaults>` with `model`, `budget`, `base` (default branch),
+  `workers`, `label`, `specs_dir`, and `harness_version` from `${CLAUDE_PLUGIN_ROOT}/.claude-plugin/plugin.json`.
+  Set `readiness_min`, `max_open_prs`, `max_run_usd` to `null` (disabled). Preserve operator values.
+  `billing`: `subscription` for Claude Pro/Max (no spend cap, `cost_usd: null`), otherwise `api`.
+  Omit `runtime` (auto: omp then claude) unless pinning one. `"archive_transcripts": "off"` opts out.
+  After writing `.claude/sdlc.md`, create or update config **only** through
+  `"${CLAUDE_PLUGIN_ROOT}/bin/verify-config" --write --defaults '<defaults>' .`; never serialize
+  an existing config with Write/Edit or jq. Omit `verify` from defaults: the helper derives it
+  from that profile's all-in-one or stack checks. Existing keys retain their raw JSON bytes.
 - `specs/.gitkeep` and `specs/briefs/.gitkeep` — so both directories exist before the first artefact.
 - `.gitignore` — append `.aisdlc/` if absent (runner state and the `local` tracker; never committed).
 - Labels (`github` only): **ensure-labels** with the profile's PR label, the four pipeline labels,
@@ -167,18 +167,18 @@ because a duplicated instruction that drifts is worse than a missing one.
 ## Phase 4: Verify and hand over
 
 1. **List what actually exists on disk.** `ls CLAUDE.md AGENTS.md .claude/playbooks/ .claude/rules/
-   .claude/sdlc.md .claude/trackers/ .aisdlc/config.json specs/ specs/briefs/`. Count the playbooks
-   against the number of router rows. **If any file is missing, this run failed** — say which files
-   are missing and why (a refused write, a tool error), and do not describe the setup as ready. A
-   router pointing at playbooks that do not exist is worse than no router: every task follows a
-   dangling reference.
+   .claude/sdlc.md .claude/trackers/ .aisdlc/config.json specs/ specs/briefs/`, then run
+   `"${CLAUDE_PLUGIN_ROOT}/bin/router-check"` from the installed plugin (resolve its directory
+   first if unset). Check named files and installed commands, not row counts. **Any refused write,
+   missing file or nonzero exit fails setup.** Report the exact path and cause, including each
+   `MISSING`, `UNKNOWN` or `NO-DEST` finding, even if an old file still exists.
 2. **Run the verification commands you recorded.** If one fails on a clean checkout, the profile is
    wrong or the repo is red — say which, and do not paper over it.
 3. **Check the budgets** — report the line count of every file you wrote against its limit.
 4. **Check the routing works.** State which single row a sample task from this repo would match. If
    two rows both plausibly match it, the wording is wrong: fix it now.
 
-Report the outcome as `COMPLETE` only when step 1 finds every file. Otherwise report `INCOMPLETE`
+Report the outcome as `COMPLETE` only when step 1 passes. Otherwise report `INCOMPLETE`
 with the exact list of what is missing and the one command the developer should run to finish it.
 
 ```
@@ -189,7 +189,7 @@ CLAUDE.md (<n> lines) · <n> playbooks · <n> rules files · .claude/sdlc.md · 
 <each command and its real result>
 
 ## Could not determine
-<every gap, with what to do about it — do not leave these implied>
+<all gaps and fixes; if verify is empty, say aisdlc add refuses verification tasks until it is set>
 
 ## Next
 1. Read CLAUDE.md and the playbooks. They are yours now; correct anything that reads wrong.

@@ -1,0 +1,86 @@
+#!/usr/bin/env bash
+# Read the project's router, but resolve /sdlc: commands beside this installed script.
+set -uo pipefail
+
+fail() { printf 'router-check: %s\n' "$1" >&2; exit 2; }
+[ "$#" -le 1 ] || fail 'usage: router-check [project-directory]'
+project=${1:-$(git rev-parse --show-toplevel 2>/dev/null || pwd)}
+plugin=$(cd -P "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P) || fail 'cannot locate plugin'
+router="$project/CLAUDE.md"
+[ -f "$router" ] || fail "$router not found"
+
+# Parse the two-column Markdown table, never the examples in the task column.
+# Emit records instead of shell code: no router text is evaluated as a command.
+records=$(awk -F '[|]' '
+    function trim(s) { sub(/^[[:space:]]+/, "", s); sub(/[[:space:]]+$/, "", s); return s }
+    /^## Task Router[[:space:]]*$/ { router = 1; next }
+    router && /^## / { exit }
+    router && /^[[:space:]]*\|/ {
+        if (++lines <= 2) next
+        task[++rows] = trim($2)
+        dest[rows] = trim(trim($NF) == "" ? $(NF-1) : $NF)
+    }
+    END {
+        for (i = 1; i <= rows; i++) {
+            cell = dest[i]
+            # Only a leading destination counts. Parenthesized notes are not routes;
+            # command arguments inside its code span belong to that command.
+            primary = cell
+            sub(/^run[[:space:]]+/, "", primary)
+            n = split(primary, parts, "`")
+            kind = ""; target = ""
+            if (primary ~ /^`/ && n >= 3) {
+                if (parts[2] ~ /^[^\/[:space:]][^[:space:]]*\.md$/) {
+                    kind = "file"; target = parts[2]
+                } else if (parts[2] ~ /^\/[a-z][a-z0-9-]*(:[^[:space:]]+)?([[:space:]]|$)/) {
+                    kind = "command"; target = parts[2]
+                    sub(/[[:space:]].*$/, "", target)
+                }
+                tail = substr(primary, length(parts[2]) + 3)
+                # Additional destinations outside explanatory parentheses are ambiguous.
+                gsub(/\([^()]*\)/, "", tail)
+                if (tail ~ /`[^`[:space:]]+\.md`/ ||
+                    tail ~ /(^|[[:space:]])(run[[:space:]]+)?`\/[a-z]/) kind = ""
+            }
+            if (kind == "command") print kind "|" target "|" task[i]
+            else if (kind == "file") {
+                if (!seen[target]++) print kind "|" target "|" task[i]
+            } else if (i == rows && ((task[i] == "Anything else" &&
+                        cell == "this file plus the `.claude/rules/` file for the paths you touch") ||
+                       cell ~ /[^[:space:]].*[[:space:]]+<!--[[:space:]]*router-check: fallback[[:space:]]*-->$/)) {
+                print "fallback||" task[i]
+            } else print "NO-DEST||" task[i]
+        }
+        if (rows) print "rows|" rows
+    }
+' "$router") || fail "cannot read $router"
+[ -n "$records" ] || fail "no \"## Task Router\" table in $router"
+
+files=0 missing=0 commands=0 unknown=0 fallback=0 rc=0
+while IFS='|' read -r kind target task; do
+    case "$kind" in
+        rows) rows=$target; continue ;;
+        file)
+            files=$((files + 1))
+            if [ ! -f "$project/$target" ]; then
+                printf 'MISSING  file      %s  (row: %s)\n' "$target" "$task"
+                missing=$((missing + 1)); rc=1; continue
+            fi ;;
+        command)
+            commands=$((commands + 1))
+            if [[ $target != /sdlc:* ]]; then
+                printf 'skipped  command   %s  (not an /sdlc: command)\n' "$target"
+                continue
+            fi
+            if [[ ! $target =~ ^/sdlc:[a-z0-9-]+$ ]] || [ ! -f "$plugin/commands/${target#/sdlc:}.md" ]; then
+                printf 'UNKNOWN  command   %s  (row: %s)\n' "$target" "$task"
+                unknown=$((unknown + 1)); rc=1; continue
+            fi ;;
+        fallback) fallback=1; target="(row: $task)" ;;
+        NO-DEST) printf 'NO-DEST  row       %s\n' "$task"; rc=1; continue ;;
+    esac
+    printf 'ok       %-9s %s\n' "$kind" "$target"
+done <<< "$records"
+printf 'router: %d rows · %d files (%d missing) · %d commands (%d unknown) · %d fallback\n' \
+    "$rows" "$files" "$missing" "$commands" "$unknown" "$fallback"
+exit "$rc"
