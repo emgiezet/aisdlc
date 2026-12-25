@@ -1,7 +1,7 @@
 ---
 ticket: PR-97
 title: Patch the bundled ESLint dependency advisories
-status: draft
+status: approved
 stacks: [slop-guard catalogue]
 ---
 
