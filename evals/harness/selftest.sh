@@ -85,6 +85,135 @@ export AISDLC_RUNTIME=claude
 
 printf 'aisdlc runner selftest (stub claude and stub omp, no API calls)\n\n'
 
+review_outcome_cases() {
+    local name text expected shape runtime envelope turns exit_code r d wt status error review_file
+    local -a names=(
+        approved array-approved omp-approved changes needs-human missing empty unknown
+        contradictory non-standalone non-final quoted fenced-tail needs-before-approval needs-after-approval
+        duplicate-approved error-envelope error-exit zero-turns omp-blocked
+    )
+    for name in "${names[@]}"; do
+        expected=BLOCKED shape=object runtime=claude envelope=false turns=2 exit_code=0
+        text='Verdict: APPROVED'
+        case "$name" in
+            approved) expected=APPROVED; text=$'Findings: none\n\nVerdict: APPROVED\nPR: #7 (local#7)\nIssue: #42 (local#42)\n' ;;
+            array-approved) expected=APPROVED; shape=array ;;
+            omp-approved) expected=APPROVED; runtime=omp ;;
+            changes) expected=CHANGES_REQUESTED; text=$'One blocker remains.\nVerdict: CHANGES_REQUESTED\nPR: #7 (local#7)' ;;
+            needs-human) text='⚠ NEEDS HUMAN: review materials: /installed/skills/code-review/SKILL.md' ;;
+            missing) text='Review finished without a verdict.' ;;
+            empty) text='' ;;
+            unknown) text='Verdict: UNKNOWN' ;;
+            contradictory) text=$'Verdict: CHANGES_REQUESTED\nVerdict: APPROVED' ;;
+            non-standalone) text='Everything looks fine: Verdict: APPROVED' ;;
+            non-final) text=$'Verdict: APPROVED\nStill checking the required materials.' ;;
+            quoted) text=$'Example only:\n```\nVerdict: APPROVED\n```' ;;
+            fenced-tail) text=$'Verdict: APPROVED\n```' ;;
+            needs-before-approval) text=$'⚠ NEEDS HUMAN: unreadable matrix\nVerdict: APPROVED' ;;
+            needs-after-approval) text=$'Verdict: APPROVED\n⚠ NEEDS HUMAN: unreadable matrix' ;;
+            duplicate-approved) text=$'Verdict: APPROVED\nVerdict: APPROVED' ;;
+            error-envelope) envelope=true ;;
+            error-exit) exit_code=1 ;;
+            zero-turns) turns=0 ;;
+            omp-blocked) runtime=omp; text='⚠ NEEDS HUMAN: review materials unavailable' ;;
+        esac
+        r="$WORK/review-outcome-$name"
+        fresh_repo "$r"
+        mkdir -p "$r/.aisdlc/tracker/issues"
+        printf -- '- **Tracker descriptor:** `.claude/trackers/local.md`\n' > "$r/.claude/sdlc.md"
+        cat > "$r/.aisdlc/tracker/issues/42.md" <<'ISSUE'
+---
+number: 42
+title: review outcome fixture
+state: open
+labels: [bug]
+assignees: []
+author: selftest
+created: 2026-09-22T00:00:00Z
+---
+Review gate regression.
+
+## Comments
+ISSUE
+        "$AISDLC" add --issue 42 --repo "$r" --runtime "$runtime" >/dev/null 2>&1
+        AISDLC_ARCHIVE=off AISDLC_STUB_REVIEW_RESULT="$text" AISDLC_STUB_JSON="$shape" \
+            AISDLC_STUB_REVIEW_ERROR="$envelope" AISDLC_STUB_REVIEW_TURNS="$turns" \
+            AISDLC_STUB_REVIEW_EXIT="$exit_code" "$AISDLC" run --repo "$r" --once >/dev/null 2>&1
+        d="$(ls -d "$r"/.aisdlc/tasks/*/ | head -1)"
+        wt="$(task_field "$r" .worktree)"
+        status="$(task_field "$r" .status)"
+        error="$(task_field "$r" .error)"
+        review_file="$r/.aisdlc/tracker/prs.jsonl"
+        [ -f "${d}review.json" ] && [ "$(task_field "$r" .review_outcome)" = "$expected" ] \
+            && ok "GH-106 review $name: observed outcome $expected" \
+            || bad "GH-106 review $name outcome" "$(task_field "$r" .review_outcome); review output ${d}review.json"
+        if [ "$expected" = "APPROVED" ]; then
+            [ "$status" = "done" ] && [ ! -d "$wt" ] \
+                && ok "GH-106 review $name: only approval completes and removes the worktree" \
+                || bad "GH-106 review $name completion" "status=$status worktree=$wt"
+        else
+            [ "$status" = failed ] && [ -d "$wt" ] && [ -f "$wt/pkg/stub_test.go" ] \
+                && grep -Eq 'review (FAILED|BLOCKED)' "${d}review.log" \
+                && ok "GH-106 review $name: failure retains code and a diagnostic" \
+                || bad "GH-106 review $name retention" "status=$status worktree=$wt"
+        fi
+        if [ "$expected" = "BLOCKED" ]; then
+            [ "$error" = 'review blocked — see review.log' ] \
+                && jq -e 'select(.number == 7) | .reviews == [] and .labels == ["ai-sdlc","blocked"] and .assignees == []' \
+                    "$review_file" >/dev/null 2>&1 \
+                && grep -Fq 'completed: blocked; needs human. Lock released.' "$r/.aisdlc/tracker/prs/7.comments.md" \
+                && ok "GH-106 review $name: blocked release never invents a review" \
+                || bad "GH-106 review $name release" "error=$error; PR record $review_file"
+        else
+            jq -e --arg v "$expected" 'select(.number == 7) |
+                .reviews == (if $v == "CHANGES_REQUESTED" then [{by:"aisdlc",verdict:$v}] else [] end)
+                and (.labels | index("in-progress")) == null and (.labels | index("blocked")) == null' \
+                "$review_file" >/dev/null 2>&1 \
+                && grep -Fq "completed: $expected. Lock released." "$r/.aisdlc/tracker/prs/7.comments.md" \
+                && ok "GH-106 review $name: release records only the observed verdict" \
+                || bad "GH-106 review $name release" "PR record $review_file"
+            if [ "$expected" = CHANGES_REQUESTED ]; then
+                [ "$error" = 'review blockers remain' ] \
+                    && jq -e '.labels == ["ai-sdlc","changes-requested"]' "$review_file" >/dev/null 2>&1 \
+                    && ok 'GH-106 review changes: changes-requested is not blocked' \
+                    || bad 'GH-106 review changes distinction' "$error"
+            fi
+        fi
+    done
+    review_release_cases
+}
+
+review_release_cases() {
+    local r="$WORK/review-github-release" outcome expected
+    local STUB_GH_STATE="$WORK/review-github-state.json" STUB_GH_LOG="$WORK/review-github-calls.log"
+    export STUB_GH_STATE STUB_GH_LOG
+    fresh_repo "$r"
+    git -C "$r" remote add origin git@github.com:acme/widget.git
+    ln -sf "$HARNESS_DIR/stub-gh" "$STUB_DIR/gh"
+    for outcome in 'blocked; needs human' CHANGES_REQUESTED; do
+        expected=blocked
+        [ "$outcome" = CHANGES_REQUESTED ] && expected=changes-requested
+        printf '{"labels":["ai-sdlc","review","changes-requested","merge-ready","blocked","in-progress"],"assignees":["selftest-user"]}\n' > "$STUB_GH_STATE"
+        : > "$STUB_GH_LOG"
+        # shellcheck source=/dev/null
+        ( source "$AISDLC" help >/dev/null 2>&1; tracker_github_pr_release "$r" 7 "$outcome" ) >/dev/null 2>&1
+        jq -e --arg label "$expected" '.labels == ["ai-sdlc",$label]' "$STUB_GH_STATE" >/dev/null 2>&1 \
+            && grep -Fq "completed: $outcome. Lock released." "$STUB_GH_LOG" \
+            && ! grep -Eq 'APPROVED|pr review' "$STUB_GH_LOG" \
+            && ok "GH-106 GitHub release $expected: exact pipeline state, no invented approval" \
+            || bad "GH-106 GitHub release $expected" "$(cat "$STUB_GH_STATE")"
+    done
+    rm -f "$STUB_DIR/gh"
+}
+
+# A focused entry point for the review gate; the normal selftest still runs every case below.
+if [ "${AISDLC_SELFTEST_GROUP:-}" = review ]; then
+    review_outcome_cases
+    printf '\n%d passed, %d failed, 0 skipped\n' "$PASS" "$FAIL"
+    [ "$FAIL" -eq 0 ]
+    exit $?
+fi
+
 # --------------------------------------------------------------------------- #
 printf 'every requested phase runs, in order (GH-52 UC-2)\n'
 R="$WORK/phases"
@@ -248,6 +377,8 @@ grep -qE '/(sdlc:)?review 7 --autofix' "${D}review.log" 2>/dev/null \
     || bad "review prompt" "PR number missing in review.log"
 
 # --------------------------------------------------------------------------- #
+review_outcome_cases
+
 printf '\n--no-pr strips ship and review\n'
 R="$WORK/no-pr"
 fresh_repo "$R"
@@ -470,9 +601,10 @@ grep -q 'handed off to PR #7' "$R/.aisdlc/tracker/issues/42.md" \
 [ "$(jq -s 'map(select(.number == 7)) | length' "$R/.aisdlc/tracker/prs.jsonl" 2>/dev/null)" = "1" ] \
     && ok "one PR record for #7, not a duplicate" \
     || bad "PR record" "expected one record for PR 7"
-jq -e 'select(.number == 7) | (.labels | index("in-progress")) == null and (.reviews | map(.verdict) | index("APPROVED"))' \
+jq -e 'select(.number == 7) | (.labels | index("in-progress")) == null and .reviews == []' \
     "$R/.aisdlc/tracker/prs.jsonl" >/dev/null 2>&1 \
-    && ok "PR lock released with APPROVED after review" \
+    && grep -qF 'completed: APPROVED. Lock released.' "$R/.aisdlc/tracker/prs/7.comments.md" \
+    && ok "GH-105: PR lock released with APPROVED comment, no formal approval" \
     || bad "PR release" "$(jq -c 'select(.number == 7) | {labels, reviews}' "$R/.aisdlc/tracker/prs.jsonl" 2>/dev/null)"
 # --------------------------------------------------------------------------- #
 printf '\nissue released aborted when a phase fails\n'
@@ -1074,7 +1206,7 @@ printf '\nmodel_roles full: models key maps every phase (UC-2)\n'
 R="$WORK/mr-uc2"
 fresh_repo "$R"
 mkdir -p "$R/.aisdlc"
-printf '{"model_roles":{"smol":"haiku","slow":"opus"}}\n' > "$R/.aisdlc/config.json"
+printf '{"verify":["true"],"model_roles":{"smol":"haiku","slow":"opus"}}\n' > "$R/.aisdlc/config.json"
 "$AISDLC" add SBX-1 --repo "$R" --model sonnet >/dev/null 2>&1
 TF="$(ls -1 "$R"/.aisdlc/tasks/*/task.json 2>/dev/null | head -1)"
 [ "$(jq 'has("models")' "$TF")" = "true" ] \
@@ -1225,29 +1357,118 @@ rm -f "$STUB_DIR/gh"
 
 
 # --------------------------------------------------------------------------- #
+printf '\nSDLC-013: verify configuration is checked before queueing\n'
+R="$WORK/verify-admission"
+fresh_repo "$R"
+mkdir -p "$R/.aisdlc/tracker/issues"
+printf -- '- **Tracker descriptor:** `.claude/trackers/local.md`\n' > "$R/.claude/sdlc.md"
+local_issue 1 open bug ""
+local_issue 2 open bug ""
+cp -R "$R/.aisdlc/tracker" "$WORK/verify-unclaimed"
+printf 'existing-task\n' > "$R/.aisdlc/queue.jsonl"
+verify_refusal() {
+    local name="$1" err rc
+    shift
+    err="$(AISDLC_STUB_TRACE="$R/model.log" "$AISDLC" "$@" --repo "$R" 2>&1 >"$R/add.out")"; rc=$?
+    if [ "$rc" -ne 0 ] && [[ "$err" == *'.aisdlc/config.json'*'"verify"'*'command'* ]] &&
+        ! grep -Eq 'trying the next candidate|every candidate was claimed' "$R/add.out" &&
+        cmp -s "$R/.aisdlc/queue.jsonl" <(printf 'existing-task\n') &&
+        [ -z "$(task_field "$R" .id)" ] && [ ! -e "$R/model.log" ] &&
+        diff -qr "$WORK/verify-unclaimed" "$R/.aisdlc/tracker" >/dev/null; then
+        ok "SDLC-013 $name: refused before scoring, claim or enqueue"
+    else
+        bad "SDLC-013 $name" "rc=$rc stderr=$err; check queue, tracker and model trace"
+    fi
+}
+rm "$R/.aisdlc/config.json"
+verify_refusal 'UC-1 absent config' add SBX-1
+for config in '{}' '{"verify":[]}' '{"verify":"make"}' '{"verify":["make",null]}' '{"verify":["  "]}'; do
+    printf '%s\n' "$config" > "$R/.aisdlc/config.json"
+    verify_refusal "UC-1 $config" add SBX-1
+done
+printf '{"readiness_min":80}\n' > "$R/.aisdlc/config.json"
+verify_refusal 'UC-1 before readiness' add SBX-1 --runtime omp --phase qa,verify
+verify_refusal 'UC-3 force' add SBX-1 --force
+verify_refusal 'UC-3 no PR' add SBX-1 --no-pr
+verify_refusal 'UC-9 issue' add --issue 1
+verify_refusal 'UC-9 forced issue' add --issue 1 --force
+verify_refusal 'UC-9 pull' pull
+for phase_input in $'qa\tverify' $'qa\nverify' $' \tqa, \nverify , '; do
+    verify_refusal 'UC-1 whitespace phases' add SBX-1 --phases "$phase_input"
+    verify_refusal 'UC-3 whitespace no PR' add SBX-1 --phases "$phase_input" --no-pr
+    verify_refusal 'UC-9 whitespace forced issue' add --issue 1 --force --phases "$phase_input"
+done
+# Empty explicit lists must not become an admission bypass or a no-op task.
+for phase_input in '' $', \t\n,'; do
+    out="$("$AISDLC" add SBX-1 --repo "$R" --phases "$phase_input" 2>&1)"; rc=$?
+    [ "$rc" -eq 78 ] && [[ "$out" == *'at least one phase'* ]] &&
+        cmp -s "$R/.aisdlc/queue.jsonl" <(printf 'existing-task\n') &&
+        [ -z "$(task_field "$R" .id)" ] \
+        && ok "SDLC-013 UC-1: empty phase list rejected before enqueue" \
+        || bad "SDLC-013 empty phases" "rc=$rc out=$out"
+done
+out="$("$AISDLC" add SBX-1 --repo "$R" --phases ship,review --no-pr 2>&1)"; rc=$?
+[ "$rc" -eq 78 ] && [[ "$out" == *'no phases'* ]] && [ -z "$(task_field "$R" .id)" ] \
+    && ok "SDLC-013 UC-3: no PR cannot leave an empty task" \
+    || bad "SDLC-013 empty no PR" "rc=$rc out=$out"
+printf '{}\n' > "$R/.aisdlc/config.json"
+"$AISDLC" add SBX-1 --repo "$R" --phases implement,qa >/dev/null 2>&1 &&
+    [ "$(task_field "$R" '.phases | join(",")')" = "implement,qa" ] \
+    && ok "SDLC-013 UC-4: explicit phases without verify need no commands" \
+    || bad "SDLC-013 UC-4" "implement,qa not queued"
+R="$WORK/verify-valid"; fresh_repo "$R"
+printf '{"verify":["true"]}\n' > "$R/.aisdlc/config.json"
+"$AISDLC" add SBX-1 --repo "$R" >/dev/null 2>&1 &&
+    [ "$(task_field "$R" .id)" = "$(cat "$R/.aisdlc/queue.jsonl")" ] && [ -s "$R/.aisdlc/queue.jsonl" ] \
+    && ok "SDLC-013 UC-2: valid commands admit a default task" \
+    || bad "SDLC-013 UC-2" "task not queued"
+grep -Eq '"verify":[[:space:]]*\[[[:space:]]*"[^"]+"' <<<"$HELP_OUT" \
+    && ok "SDLC-013 UC-5: help shows a verify command array" \
+    || bad "SDLC-013 UC-5" "missing verify example"
+grep -q -- '--no-pr.*scope-check and verify.*strip ship and review' <<<"$HELP_OUT" \
+    && ok "SDLC-013 UC-5: no PR help names the gates it keeps" \
+    || bad "SDLC-013 no PR help" "incorrect stopping point"
+
+# Exercise canonical snapshots and the real worker, not just admission's membership test.
+R="$WORK/verify-whitespace"; fresh_repo "$R"
+printf '{"verify":["true"],"model_roles":{"default":"stub-model"}}\n' > "$R/.aisdlc/config.json"
+"$AISDLC" add SBX-1 --repo "$R" --phases $' \timplement, \nqa\tverify,ship review ' --no-pr >/dev/null 2>&1 &&
+    [ "$(task_field "$R" '.phases | join(",")')" = "implement,qa,verify" ] &&
+    [ "$(task_field "$R" '.models | keys | sort | join(",")')" = "implement,qa,verify" ] \
+    && ok "SDLC-013 UC-2: normalized phases and model snapshots agree" \
+    || bad "SDLC-013 phase snapshot" "wrong phases or model keys"
+"$AISDLC" run --repo "$R" --once >/dev/null 2>&1
+[ "$(task_field "$R" .status)" = "done" ] &&
+    [ "$(task_field "$R" '.phase_log | map(.name) | join(",")')" = "implement,qa,verify" ] \
+    && ok "SDLC-013 UC-2: worker executes every normalized phase" \
+    || bad "SDLC-013 phase worker" "$(task_field "$R" .error)"
+"$HARNESS_DIR/verify_config_test.sh" && ok "SDLC-013 UC-6 through UC-8 and UC-11: installed helper and sandbox" \
+    || bad "SDLC-013 profile/sandbox" "focused helper tests failed"
+
+# SDLC-013 UC-10: config can change between add and run.
 printf '\nverify is the last gate before ship, and it reads git, not reports\n'
 verify_case() {  # <name> <stub mode> <config json> — expects FAIL and no ship
     local name="$1" mode="$2" config="$3"
     R="$WORK/verify-$name"
     fresh_repo "$R"
-    [ -n "$config" ] && printf '%s\n' "$config" > "$R/.aisdlc/config.json"
     "$AISDLC" add SBX-1 --repo "$R" >/dev/null 2>&1
+    [ -n "$config" ] && printf '%s\n' "$config" > "$R/.aisdlc/config.json"
     AISDLC_STUB="$mode" "$AISDLC" run --repo "$R" --once >/dev/null 2>&1
     D="$(ls -d "$R"/.aisdlc/tasks/*/ | head -1)"
 }
 verify_case unconfigured ok '{}'
-[ "$(task_field "$R" .verify_verdict)" = "FAIL" ] && ok "no verify commands is a FAIL, not a skip" \
+[ "$(task_field "$R" .verify_verdict)" = "FAIL" ] && ok "SDLC-013 UC-10: removed commands record FAIL, not a skip" \
     || bad "verify" "verdict is $(task_field "$R" .verify_verdict) with nothing configured"
-[ ! -f "$D/ship.log" ] && ok "ship never ran" || bad "verify" "it shipped without a verify PASS"
+[ ! -f "$D/ship.log" ] && ok "SDLC-013 UC-10: ship never starts after commands disappear" || bad "verify" "it shipped without a verify PASS"
 case "$(task_field "$R" .error)" in *verify*configured*) ok "the error says what to configure" ;;
     *) bad "verify" "error is $(task_field "$R" .error)" ;; esac
 
 verify_case redcommand ok '{"verify":["true","exit 3"]}'
-[ "$(task_field "$R" .verify_verdict)" = "FAIL" ] && ok "a failing verification command fails verify" \
+[ "$(task_field "$R" .verify_verdict)" = "FAIL" ] && ok "SDLC-013 UC-10: a nonzero command records FAIL" \
     || bad "verify" "verdict is $(task_field "$R" .verify_verdict)"
 grep -q 'exit 3.*exited 3\|`exit 3` exited 3' <<< "$(task_field "$R" .verify_failures)" \
     && ok "the failure names the command" || bad "verify" "failures: $(task_field "$R" .verify_failures)"
-[ ! -f "$D/ship.log" ] && ok "ship never ran" || bad "verify" "shipped past a red command"
+[ ! -f "$D/ship.log" ] && ok "SDLC-013 UC-10: ship never starts after a nonzero command" || bad "verify" "shipped past a red command"
 
 verify_case nouc nouc ''
 [ "$(task_field "$R" .verify_verdict)" = "FAIL" ] && ok "a UC with no test naming it fails verify" \

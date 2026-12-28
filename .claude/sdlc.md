@@ -104,6 +104,7 @@ runs them in this order and treats a second failure of the same command as a har
 |------|---------|---------|----------------|
 | unit | `plugins/slop-guard/tests/run-tests` · `plugins/sdlc/tests/run-tests` · `node --test plugins/*/tests/omp_adapter_test.mjs` | pull requests and pushes to main (Validate) | the network, Docker |
 | integration | `make selftest` · `make tool-integration` · `cd evals/fixtures/sandbox && make verify` | pull requests and pushes to main (Validate + runner-and-fixture jobs) | the Anthropic API |
+| host integration | `node --test plugins/sdlc/tests/reviewer_memory_test.mjs` (Node, Claude Code and omp) | opt-in, disposable homes and a loopback server | real credentials, remote APIs and user notes |
 | e2e | `make harness-eval MODEL=haiku` | manually, with a human's go-ahead — it spends API budget | — |
 
 - **Critical journeys:** `spec → implement → qa → ship against evals/harness/scenarios`

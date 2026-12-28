@@ -107,7 +107,9 @@ The issue lock is released; the PR lock is now active.
 
 ### 7c — Review
 
-Invoke `/sdlc:review <m> --autofix`.
+Invoke `/sdlc:review <m> --autofix`. Require its final standalone verdict (review Phase 5).
+`CHANGES_REQUESTED` is failure with that outcome; `NEEDS HUMAN`, absent, unknown or contradictory
+verdicts are blocked failures. Go to Phase 8, preserving the reason and worktree; never infer approval.
 
 ---
 
@@ -122,11 +124,8 @@ This phase runs on every exit — success and failure.
 - PR lock active (ship succeeded but review failed): **release** `pr <m> fix-issue`
   `aborted: <reason>`; post the same comment on the PR.
 
-Remove the worktree on failure:
-
-```bash
-git worktree remove --force "$(dirname <repo>)/.aisdlc-worktrees/GH-<n>-<slug>"
-```
+Keep the worktree on failure for inspection. Report `changes-requested` only for an actual
+`CHANGES_REQUESTED` review; otherwise report `blocked; needs human`, without a verdict.
 
 **On success:** **release** `pr <m> fix-issue` `completed`.
 
@@ -139,7 +138,7 @@ git worktree remove --force "$(dirname <repo>)/.aisdlc-worktrees/GH-<n>-<slug>"
 Triage:    BUG
 Root cause: <HIGH | LOW_CONFIDENCE>
 QA:        <PASS | GAPS>
-Review:    <APPROVED | CHANGES_REQUESTED>
+Review:    <actual APPROVED | CHANGES_REQUESTED | blocked; needs human — reason>
 <if LOW_CONFIDENCE: "Root-cause was LOW_CONFIDENCE — verify the diagnosis during review">
 
 PR: #<m> (<url>)

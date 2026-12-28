@@ -43,8 +43,11 @@ Pass output forward:
 <output>
 ```
 
-If the review returns `Verdict: APPROVED` and **get-pr-checks** `{n}` shows all green:
-go directly to Phase 4 (Report).
+Require the final standalone review verdict from `/sdlc:review` Phase 5. On `NEEDS HUMAN`,
+missing, unknown or contradictory verdicts: remove other pipeline labels, **label-pr** `blocked`,
+keep the worktree and stop; report the reason without a `Verdict:` marker.
+`CHANGES_REQUESTED` → Phase 4 with state `changes-requested`, not success.
+Only `APPROVED` with all required checks green goes directly to Phase 4 as `merge-ready`.
 
 ---
 
@@ -64,6 +67,7 @@ Rules:
 - Never skip, comment-out, lower a threshold, or `--force` a push to clear a check.
 - Repeat classification and fix until **get-pr-checks** returns all green, or `infra` stops the loop.
 - Each fix is a separate commit; never amend or force-push.
+- `--ci-only` preserves the tracker label; green CI alone never creates a review or promotes `merge-ready`.
 
 ---
 
@@ -73,9 +77,9 @@ Rules:
 ## fix-pr — PR #{n}
 Base merged: {sha}
 CI fixes: <n> (<class: n>, …)
-Final state: merge-ready | blocked
+Final state: merge-ready | changes-requested | review | blocked
 
-Verdict: <from /sdlc:review or CHANGES_REQUESTED if skipped with --ci-only>
+Verdict: <actual review verdict; omit this line if blocked or skipped with --ci-only>
 PR: #<n> (<url>)
 ```
 

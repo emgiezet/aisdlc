@@ -18,9 +18,8 @@ Every tracker action is a bold operation (**list-prs**). Execute it exactly as t
 
 **current-user** to get your login.
 
-For each listed PR, **get-pr** `{n}` to obtain the `reviews` field.
-
-Filter out PRs whose `reviews` list already contains a review by **current-user**.
+For each listed PR, **get-pr** `{n}`. Skip a review by **current-user** in `reviews` or
+a comment by that user ending in `Verdict: APPROVED` or `Verdict: CHANGES_REQUESTED`.
 
 Sort the remaining PRs newest first (highest PR number first).
 
@@ -48,7 +47,9 @@ Pass each review's output to the next step in a block:
 <output>
 ```
 
-Collect the `Verdict:` line from each review.
+Validate each outcome against `/sdlc:review` Phase 5. A `NEEDS HUMAN`, missing, unknown or
+contradictory verdict is blocked, never approved or changes-requested. Keep that worktree,
+record the reason without a `Verdict:` marker, and continue with the next PR.
 
 ---
 
@@ -56,9 +57,10 @@ Collect the `Verdict:` line from each review.
 
 ```
 ## review-prs
-Reviewed: <n> PRs
+Reviewed: <n> PRs · Blocked: <n> PRs
 
 <PR #{n}>: Verdict: APPROVED | CHANGES_REQUESTED
+<blocked PR #{n}>: ⚠ NEEDS HUMAN: <reason>
 …
 
 Skipped (claimed): PR #{n} — claimed by <login>, …
