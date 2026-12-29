@@ -1,7 +1,7 @@
 ---
 ticket: GH-103-a
 title: State the headless permission boundary in help, docs and the settings comment
-status: draft
+status: approved
 stacks: [bash]
 ---
 
