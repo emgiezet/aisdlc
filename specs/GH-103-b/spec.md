@@ -6,6 +6,8 @@ stacks: [bash]
 depends-on: GH-103-a
 ---
 
+> Deferred by the owner on 2026-12-29: not queued. See [decomposition.md](../GH-103/decomposition.md).
+
 # GH-103-b — Say which layer refused a tool call in a headless phase
 
 Source: https://github.com/emgiezet/aisdlc/issues/103; runtime-attribution slice of GH-103.

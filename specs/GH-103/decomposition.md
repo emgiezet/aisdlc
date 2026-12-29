@@ -12,4 +12,5 @@ Seam: vertical by use case. The documentation slice ships the operator-facing fi
 | `GH-103-b` | The phase log names the layer that refused a tool call: an aisdlc hook (from a per-phase denial record) or Claude Code's permission layer (unattributed `permission_denials`). The failure hint counts them. | UC-2, UC-3, UC-4, UC-5, UC-6b | 400 lines / 13 files / 6 modules | `GH-103-a` |
 
 Order: -a → -b. -a merges on its own; -b documents its log lines in the help text and the Failure modes row that -a writes.
+Deferred: on 2026-12-29 the owner set `GH-103-b` aside. It stays `status: draft` and is not queued; `GH-103-a` ships alone.
 Not sliced out: UC-6 split into UC-6a (help, comment, readiness reasons) and UC-6b (runner-written refusal lines). Ids UC-1–UC-8 keep their original numbers; UC-9 is new. `GH-103/spec.md` is kept as the superseded record of the original draft.
