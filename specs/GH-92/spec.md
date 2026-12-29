@@ -1,7 +1,7 @@
 ---
 ticket: GH-92
 title: Read GitHub PR checks on every admitted gh version
-status: draft
+status: approved
 stacks: [instructions, bash]
 ---
 
