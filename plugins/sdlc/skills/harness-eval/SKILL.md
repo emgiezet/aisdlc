@@ -3,9 +3,10 @@ name: harness-eval
 description: >
   Measure and tune the AI SDLC harness so the pipeline delivers on a cheap model — run
   scenario × model evals against the sandbox fixture, then fix the failing instruction rather
-  than raising the model tier. Use when a task only works on the expensive model, when adding
-  or changing a playbook or rule, when per-PR cost is climbing, or when writing a new eval
-  scenario.
+  than raising the model tier. Use when a task only works on the expensive model, when testing
+  a playbook or rule change across models, when cost per generated pull request is climbing,
+  or when writing an eval scenario. For sessions that load every convention or an oversized
+  CLAUDE.md that needs splitting into playbooks and rules, use task-router.
 ---
 
 # Harness Eval
@@ -101,6 +102,22 @@ breaks an existing test, a second stack, a spec whose UCs span both.
 
 Keep the fixture hermetic: no network, no `npm install`, no database. An eval that fails because
 a registry was unreachable teaches nothing about the harness.
+
+## Skill trigger sets
+
+`make eval-dry` checks the data offline. With `ANTHROPIC_API_KEY`, `make skill-triggers MODEL=haiku SKILL=task-router`
+pays for each example in the selected set. Claude Code sees the query in an empty project with
+only `Skill`. Compare calls to `should_trigger` once per case. A bare name that also belongs
+to a built-in is ambiguous unless the model explicitly calls the `sdlc:` skill too.
+
+| Expected | Called | Not called |
+|---|---|---|
+| Yes | TP: hit | FN: missed activation |
+| No | FP: unnecessary activation | TN: correct absence |
+
+Missing or interrupted observations are **unscorable**, never passes. JSONL keeps case IDs, skill
+names, labels, outcomes and comparison metadata (model, runtime, time and digests), not transcripts.
+Keep the `.manifest.json` companion for replay: partial, duplicate or mismatched runs fail.
 
 ## When a scenario legitimately cannot pass
 

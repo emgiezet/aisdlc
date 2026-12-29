@@ -21,9 +21,10 @@ do not mention.
    implementation or its tests**, so their vocabulary does not anchor you.
 2. **Then read the diff.** `git diff <base>...HEAD --stat`, then the changed files.
 3. **Then read the tests** and map them to UC ids by name (`grep -rho 'UC-[0-9]\+'`).
-4. **Then run everything.** The CI verification matrix
-   (the `dense-testing` skill's `references/ci-matrix.md`, or the table in `.claude/sdlc.md`) for each touched stack. Report real
-   output; never infer that a suite passes.
+4. **Then run everything.** `Read` the caller's absolute `Matrix:` path: project verification
+   table or installed discovery guide for missing/stale rows. Never search the checkout for
+   skills. Missing or unreadable matrix → blocking `GAPS`; name the error in **Not verified**.
+   Run checks for each touched stack; report real output. Do not apply the guide's auto-fixes.
 5. **Then verify the UCs the tests do not cover.**
 
    **API and CLI UCs** — read `Verification map:` from `.claude/sdlc.md`. A path: follow its

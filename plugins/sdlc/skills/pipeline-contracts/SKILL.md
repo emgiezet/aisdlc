@@ -34,7 +34,7 @@ Read back every mutation before reporting it done. `local` is a real provider (f
 |---|---|
 | Identity | **auth-check** **current-user** |
 | Issues | **get-issue** **search-issues** **create-issue** **comment-issue** **close-issue** **label-issue** **unlabel-issue** **assign-issue** |
-| Pull requests | **get-pr** **list-prs** **search-prs** **create-pr** **update-pr** **comment-pr** **label-pr** **unlabel-pr** **assign-pr** **review-pr** **merge-pr** **get-pr-diff** **get-pr-checks** **get-run-failed-logs** **checkout-pr** **rerun-check** **attach-image-evidence** |
+| Pull requests | **get-pr** **list-prs** **search-prs** **create-pr** **update-pr** **comment-pr** **label-pr** **unlabel-pr** **assign-pr** **review-pr** **check-merge** **merge-pr** **get-pr-diff** **get-pr-checks** **get-run-failed-logs** **checkout-pr** **rerun-check** **attach-image-evidence** |
 | Labels | **ensure-labels** (only `/sdlc:init` calls it) |
 | Lock | **claim** **check-claim** **release** |
 | Decision map | **link-blocks** **list-blockers** **add-sub-issue** **list-frontier** |
@@ -89,9 +89,11 @@ finally step even on failure, with `🤖 /sdlc:<command> aborted: <reason>. Lock
 inherited from the previous chain step is kept and annotated `Lock retained — chain continues.`
 Hand-off issue → PR: **claim** the PR, then **release** the issue with outcome `handed off to PR #<n>`.
 
-**review-pr** on a PR the current user authored (GitHub refuses self-review): the descriptor posts
-the body as a comment headed `🤖 Review (self-authored PR) — Verdict: <token>` and returns success;
-the command sets labels exactly as for a real review.
+`APPROVED` from review is a **comment-pr** recommendation. **review-pr** only requests changes
+(comment on GitHub self-review). **check-merge** is read-only. **merge-pr** uses the installed
+`bin/merge-gate` with entry `merge` or `autopilot --allow-merge`. Only a fresh operator response
+in the system dialog authorizes approval and squash of this repository, PR, base and head SHA.
+No confirmation → stop. Never automate the dialog, supply a verdict or substitute a write.
 
 ## Decision map
 
