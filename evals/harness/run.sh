@@ -50,6 +50,35 @@ inputs_fingerprint() {
     (cd "$1" && find . -type f -print0 | sort -z | xargs -0 sha256sum) | sha256sum | cut -c1-16
 }
 
+# Aisdlc initializes API cost to zero and defaults missing phase usage to zero. Only
+# inspect phase artifacts for that ambiguous total; positive totals already carry usage.
+task_cost() {
+    local task="$1" runtime="$2" cost phases dir="${1%/*}"
+    cost="$(jq -r '
+        if .billing == "subscription" or (.cost_usd | type) != "number" then null
+        elif .cost_usd == 0 then 0 else .cost_usd end
+    ' "$task")" || return 1
+    if [ "$cost" = 0 ]; then
+        phases="$(jq -r '.sessions[]?.phase' "$task")" || return 1
+        [ -n "$phases" ] && confirmed_zero_cost "$dir" "$runtime" "$phases" || cost=null
+    fi
+    printf '%s' "$cost"
+}
+
+confirmed_zero_cost() {
+    local dir="$1" runtime="$2" phase
+    while IFS= read -r phase; do
+        case "$runtime" in
+            claude) jq -e '(.num_turns // 0) > 0 and (.total_cost_usd // .cost_usd) == 0' \
+                        "$dir/$phase.json" >/dev/null 2>&1 || return 1 ;;
+            omp)    jq -Rse 'split("\n") | [.[] | fromjson? | select(.type == "turn_end")
+                                 | .message.usage.cost.total] | length > 0 and all(.[]; . == 0)' \
+                        "$dir/$phase.json.stream.jsonl" >/dev/null 2>&1 || return 1 ;;
+            *)      return 1 ;;
+        esac
+    done <<<"$3"
+}
+
 # One cell, written once to the run log and once to the durable ledger.
 record_cell() {
     local scenario="$1" model="$2" inputs="$3" status="$4" verdict="$5" \
@@ -59,7 +88,7 @@ record_cell() {
         --arg ts "$(date -u +%FT%TZ)" --arg version "$EVAL_VERSION" \
         --arg harness "$HARNESS_FP" --arg inputs "$inputs" \
         --arg scenario "$scenario" --arg model "$model" --arg runtime "$runtime" \
-        --arg status "$status" --arg verdict "$verdict" --arg cost "$cost" \
+        --arg status "$status" --arg verdict "$verdict" --argjson cost "$cost" \
         --argjson gradeable "$gradeable" --argjson secs "$secs" \
         --arg passed "$passed" --arg failed "$failed" \
         '{ts:$ts, aisdlc_version:$version, harness:$harness, inputs:$inputs,
@@ -67,32 +96,54 @@ record_cell() {
           verdict:$verdict, gradeable:$gradeable,
           assertions_passed:(if $gradeable then ($passed|tonumber) else null end),
           assertions_failed:(if $gradeable then ($failed|tonumber) else null end),
-          cost_usd:($cost|tonumber), seconds:$secs}')"
+          cost_usd:$cost, cost_observed:($cost != null), seconds:$secs}')" || return 1
     printf '%s\n' "$line" >> "$RUN_LOG"
     printf '%s\n' "$line" >> "$LEDGER"
 }
 
-# The last result for this scenario on a different harness: the only honest comparison. Reads
-# $BASELINE, the ledger as it stood before this run, so a cell is never compared with itself.
-baseline_delta() {
-    local scenario="$1" model="$2" inputs="$3" harness="$4" verdict="$5" gradeable="$6" prior
-    [ "$gradeable" = true ] || { printf '—'; return 0; }
-    # "" = nothing recorded on these inputs; "=" = only reruns of this harness; else the verdict.
-    prior="$(jq -rs --arg s "$scenario" --arg m "$model" --arg i "$inputs" --arg h "$harness" \
-        '[.[] | select(.scenario==$s and .model==$m and .inputs==$i and .gradeable == true)]
-         | if length == 0 then ""
-           else (map(select(.harness != $h)) | if length == 0 then "=" else last.verdict end)
-           end' "$BASELINE" 2>/dev/null)"
-    if [ -z "$prior" ]; then
-        printf 'new'
-    elif [ "$prior" = "=" ]; then
-        printf 'same harness'
-    elif [ "$prior" = "$verdict" ]; then
-        printf '%s→%s' "$prior" "$verdict"
-    else
-        printf '%s→%s %s' "$prior" "$verdict" \
-            "$([ "$verdict" = PASS ] && printf 'improved' || printf 'REGRESSED')"
-    fi
+# Compare only with the pre-run ledger. Preserve the last matching different-harness row
+# even when newer same-harness reruns exist.
+report_rows() {
+    jq -r --slurpfile history "$BASELINE" '
+        def known_cost:
+            if (.cost_usd | type) == "number"
+                and (.cost_observed == true or (.cost_observed == null and .cost_usd > 0))
+            then .cost_usd else null end;
+        def compare($cell):
+            if $cell.gradeable != true then {verdict:"—"}
+            elif ($cell.runtime // "") == "" then {verdict:"new"}
+            else
+                (reduce $history[] as $prior (null;
+                    if $prior.gradeable != true or $prior.scenario != $cell.scenario
+                        or $prior.model != $cell.model or $prior.inputs != $cell.inputs
+                        or $prior.runtime != $cell.runtime or ($prior.harness // "") == ""
+                    then .
+                    elif $prior.harness == $cell.harness then . // "same harness"
+                    else $prior end
+                )) as $baseline
+                | if $baseline == null then {verdict:"new"}
+                  elif $baseline == "same harness" then {verdict:"same harness"}
+                  else ($baseline | known_cost) as $old | ($cell | known_cost) as $now
+                    | {
+                        verdict: ("\($baseline.verdict)→\($cell.verdict)" +
+                            (if $baseline.verdict == $cell.verdict then ""
+                             elif $cell.verdict == "PASS" then " improved" else " REGRESSED" end)),
+                        seconds: (if ($baseline.seconds | type) == "number"
+                                  then $cell.seconds - $baseline.seconds else null end),
+                        cost: (if $old != null and $now != null then $now - $old else null end)
+                    }
+                  end
+            end;
+        compare(.) as $delta
+        | [.scenario, .model, (if (.runtime // "") == "" then "n/a" else .runtime end), .verdict,
+           (if .gradeable then "\(.assertions_passed)/\(.assertions_passed + .assertions_failed)" else "—" end),
+           (known_cost // "n/a"), .seconds, ($delta.seconds // "n/a"), ($delta.cost // "n/a"), $delta.verdict]
+        | @tsv
+    ' "$RUN_LOG"
+}
+
+format_cost() {
+    case "$1" in null|n/a) printf 'n/a' ;; *) LC_ALL=C printf '$%.4f' "$1" ;; esac
 }
 
 # Every requested cell must have produced exactly one record. A missing one is a cell that
@@ -339,7 +390,7 @@ main() {
             if ! "$AISDLC" add "$ticket" --repo "$sandbox" --model "$model" --budget "$BUDGET" \
                 --phase "$(printf '%s' "$phases" | tr ' ' ',')" --no-pr --plugin-dir >/dev/null; then
                 printf '    could not queue — see above\n'
-                record_cell "$scenario" "$model" "$inputs_fp" queue-failed ERROR false "" "" 0 \
+                record_cell "$scenario" "$model" "$inputs_fp" queue-failed ERROR false "" "" null \
                     "$(( $(date +%s) - started ))" ""
                 continue
             fi
@@ -349,13 +400,13 @@ main() {
             tjson="$(ls -1 "$sandbox"/.aisdlc/tasks/*/task.json 2>/dev/null | head -1)"
             if [ -z "$tjson" ]; then
                 printf '    no task record — the runner never started\n'
-                record_cell "$scenario" "$model" "$inputs_fp" no-task ERROR false "" "" 0 "$elapsed" ""
+                record_cell "$scenario" "$model" "$inputs_fp" no-task ERROR false "" "" null "$elapsed" ""
                 continue
             fi
             status="$(jq -r '.status' "$tjson")"
-            cost="$(jq -r '.cost_usd // 0' "$tjson")"
             branch="$(jq -r '.branch // empty' "$tjson")"
-            runtime="$(jq -r '.runtime // "claude"' "$tjson")"
+            runtime="$(jq -r '.runtime // empty' "$tjson")"
+            cost="$(task_cost "$tjson" "$runtime")" || die "could not read task cost: $tjson"
 
             if [ "$status" != "done" ]; then
                 printf '    pipeline %s: %s\n' "$status" "$(jq -r '.error // "no reason recorded"' "$tjson")"
@@ -373,37 +424,47 @@ main() {
 
             score "$sandbox" "$sjson" "$ticket" "$base"
             verdict=$([ "$A_FAIL" -eq 0 ] && echo PASS || echo FAIL)
-            printf '    %s — %d/%d assertions, $%s, %ds\n\n' \
-                "$verdict" "$A_PASS" "$((A_PASS + A_FAIL))" "$cost" "$elapsed"
+            printf '    %s — %d/%d assertions, %s, %ds\n\n' \
+                "$verdict" "$A_PASS" "$((A_PASS + A_FAIL))" "$(format_cost "$cost")" "$elapsed"
             record_cell "$scenario" "$model" "$inputs_fp" "done" "$verdict" true "$A_PASS" "$A_FAIL" "$cost" "$elapsed" "$runtime"
 
             [ "$KEEP" -eq 0 ] && rm -rf "$sandbox"
         done
     done
 
+    report_run
+}
+
+report_run() {
     # A run whose bookkeeping does not add up reports nothing.
-    assert_run_identity || exit 1
+    assert_run_identity || return 1
+    local rows summary sc md rt vd assertions cost secs dsecs dcost delta
+    local total known spend graded passing ungradeable
+    rows="$(report_rows)" || return 1
+    summary="$(jq -rs '
+        [.[] | .cost_usd | select(. != null)] as $costs
+        | [.[] | select(.gradeable)] as $graded
+        | [length, ($costs | length), ($costs | add // "n/a"),
+           ($graded | length), ($graded | map(select(.verdict == "PASS")) | length)] | @tsv
+    ' "$RUN_LOG")" || return 1
+    IFS=$'\t' read -r total known spend graded passing <<<"$summary"
+    ungradeable=$((total - graded))
 
-    # ----------------------------------------------------------------------- #
+    printf '\n%-22s %-8s %-7s %-7s %-12s %10s %6s %8s %12s  %s\n' \
+        SCENARIO MODEL RUNTIME VERDICT ASSERTIONS COST SECS 'Δ SECS' 'Δ COST' DELTA
+    while IFS=$'\t' read -r sc md rt vd assertions cost secs dsecs dcost delta; do
+        [ "$dsecs" = n/a ] || printf -v dsecs '%+ds' "$dsecs"
+        case "$dcost" in
+            n/a) ;;
+            -*) LC_ALL=C printf -v dcost -- '-$%.4f' "${dcost#-}" ;;
+            *)   LC_ALL=C printf -v dcost '+$%.4f' "$dcost" ;;
+        esac
+        printf '%-22s %-8s %-7s %-7s %-12s %10s %6s %8s %12s  %s\n' \
+            "$sc" "$md" "$rt" "$vd" "$assertions" "$(format_cost "$cost")" "$secs" "$dsecs" "$dcost" "$delta"
+    done <<<"$rows"
 
-    printf '\n%-22s %-8s %-7s %-12s %8s %6s  %s\n' SCENARIO MODEL VERDICT ASSERTIONS COST SECS DELTA
-    while IFS=$'\t' read -r sc md inp hs vd gr ok bad cost secs; do
-        if [ "$gr" = true ]; then asserts="$ok/$((ok + bad))"; else asserts='—'; fi
-        printf '%-22s %-8s %-7s %-12s %8s %6s  %s\n' \
-            "$sc" "$md" "$vd" "$asserts" "\$$cost" "$secs" \
-            "$(baseline_delta "$sc" "$md" "$inp" "$hs" "$vd" "$gr")"
-    done < <(jq -r '[.scenario, .model, .inputs, .harness, .verdict, .gradeable,
-                     (.assertions_passed // 0), (.assertions_failed // 0), .cost_usd, .seconds]
-                    | @tsv' "$RUN_LOG")
-
-    # A cell that could not be graded is a defect, but never a scored assertion failure: it stays
-    # out of the graded denominator and is reported on its own.
-    total_cost="$(jq -r '.cost_usd' "$RUN_LOG" | awk '{s+=$1} END {printf "%.4f", s+0}')"
-    graded="$(jq -s '[.[] | select(.gradeable)] | length' "$RUN_LOG")"
-    passing="$(jq -s '[.[] | select(.gradeable and .verdict == "PASS")] | length' "$RUN_LOG")"
-    ungradeable="$(jq -s '[.[] | select(.gradeable | not)] | length' "$RUN_LOG")"
-    printf '\ntotal spend $%s · %s/%s graded scenario run(s) passing · %s ungradeable\n' \
-        "$total_cost" "$passing" "$graded" "$ungradeable"
+    printf '\ntotal spend %s (%s/%s costs known) · %s/%s graded scenario run(s) passing · %s ungradeable\n' \
+        "$(format_cost "$spend")" "$known" "$total" "$passing" "$graded" "$ungradeable"
     printf 'ledger: %s\n' "$LEDGER"
     [ "$KEEP" -eq 1 ] && printf 'sandboxes kept under %s\n' "$WORK_ROOT"
 
@@ -416,7 +477,7 @@ A failure here is a harness defect, not a model defect. Before reaching for a bi
   - did it invent a convention? → the rule file does not state it explicitly
 See the harness-eval skill for the full checklist.
 NOTE
-        exit 1
+        return 1
     fi
 }
 
