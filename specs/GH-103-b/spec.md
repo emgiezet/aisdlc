@@ -1,0 +1,100 @@
+---
+ticket: GH-103-b
+title: Say which layer refused a tool call in a headless phase
+status: draft
+stacks: [bash]
+depends-on: GH-103-a
+---
+
+> Deferred by the owner on 2026-12-29: not queued. See [decomposition.md](../GH-103/decomposition.md).
+
+# GH-103-b — Say which layer refused a tool call in a headless phase
+
+Source: https://github.com/emgiezet/aisdlc/issues/103; runtime-attribution slice of GH-103.
+
+## Problem
+
+When a headless phase fails, queue operators cannot tell from its phase log whether an aisdlc hook refused a tool call or the runtime reported a refusal without identifying its source. **Added:** This runtime instrumentation goes beyond the issue's Scope, “README, pomoc CLI i komentarze przy ustawieniach” (README, CLI help and comments beside settings), and serves Expected #2 at runtime rather than through documentation alone. The owner may approve or drop this slice independently of GH-103-a; GH-103-a remains useful without it.
+
+## Scope
+
+In:
+- **Added:** One observable outcome: the phase log identifies recorded aisdlc-hook refusals separately from otherwise unattributed Claude Code permission refusals, and the task's failure hint points operators to that phase log without inventing a cause.
+- **Added:** Best-effort, per-phase hook-denial records from the aisdlc guard and Slop Guard, with unchanged decisions, output envelopes and exit statuses.
+- **Added:** Document the new log lines in the help text and the Failure modes row supplied by GH-103-a; document the hook-side environment contract in the Slop Guard spec and its Unreleased changelog. When this slice lands, revise GH-103-a's sentence “Say these are reasons to look for in recorded tool results, not guaranteed records or a new runner diagnostic.” In its help paragraph and Failure modes row, replace the qualifier `not guaranteed records or a new runner diagnostic` with the UC-3/UC-4 line descriptions; every GH-103-a literal sentence and UC-6a pattern assertion must still pass.
+
+Out:
+- **GH-103-a** owns the permission-boundary help, README and docs statements, the `init_state` comment, readiness wording, and advisory/headless decision assertions. Only documenting this slice's new runtime lines extends its help and Failure modes text here; do not redo its permission-boundary work.
+- Permission modes (`--permission-mode bypassPermissions`, omp's `--approval-mode yolo`), readiness data-only flags, and switching Claude phases to `--output-format stream-json`.
+- The `allow`/`deny` settings entries written by `init_state`, existing operator settings, and user or managed Claude settings.
+- Hook decisions and policies: what guard or Slop Guard allows, asks or denies; `hook_deny`, `hook_secret_deny`, `hook_ask` output envelopes; enforcement-mode semantics; Grok paths; guard Stop decisions; and omp adapters (`plugins/*/extensions/omp.mjs`).
+- Runner evaluation of permission rules, including matching tool inputs against deny patterns.
+- GH-100's failure-reason categories and fields, any new `task.json` field, the archive manifest, and `/sdlc:retro`. Refused calls are not a new failure category; only the existing `.error` text gains the UC-3 hint.
+- Transcript parsing, telemetry outside the task directory, CI workflows, and creating containers or VMs.
+- `plugins/sdlc/templates/AGENTS.md`, `specs/SDLC-003/spec.md`, and the SDLC-013 `verify` example and its three help lines.
+
+**Added:** This uses the independent review's 330–400-line, 12–13-file, 5–6-module estimate, including the hook-playbook co-changes, rather than the combined draft's optimistic 330/11/5. Expected files are the runner, guard, hook library, harness stub(s) and selftest, Slop Guard hook tests, sdlc denial tests and their runner, help/Failure modes documentation, Slop Guard changelog and spec, with existing guard-test changes if needed. The 13-file envelope counts those co-changes and fits the repository's 400/15/6 ceiling; it is not permission to widen scope.
+
+Change budget: 400 added lines, 13 files, 6 modules
+
+## Context
+
+References below are verified against main `2ac7cd9`; they identify current code, not future line numbers.
+
+### Quoted Claude Code contracts
+
+The independent review verified these documentation quotes on 2026-12-29:
+- [Permission modes](https://code.claude.com/docs/en/permission-modes#available-modes), line 38: “Deny rules block in every mode, including `bypassPermissions`.” and “Allow rules have no effect in `bypassPermissions`.” Line 74: “In this `-p` run, the few calls that would still prompt are denied instead”; lines 40–43, “Actions no mode auto-approves”, include “Tools matched by an explicit ask rule”.
+- [Permissions](https://code.claude.com/docs/en/permissions#manage-permissions), line 64: “Rules are evaluated in order: deny, then ask, then allow.” Line 66: “An allow rule can't carve an exception out of a deny rule.” The precedence section, line 711: “PreToolUse hook decisions don't bypass permission rules.”
+- [Hooks guide](https://code.claude.com/docs/en/hooks-guide), line 1000: “a hook that returns `permissionDecision: \"deny\"` blocks the tool even in `bypassPermissions` mode”. [Hooks](https://code.claude.com/docs/en/hooks), PreToolUse input, line 2001, lists `tool_name`, `tool_input`, `tool_use_id`. The verification review quotes [Hooks](https://code.claude.com/docs/en/hooks.md), line 470: “When an event fires, its matching hooks run in parallel.”
+- [Agent SDK TypeScript](https://code.claude.com/docs/en/agent-sdk/typescript), lines 1965/1993: `permission_denials: SDKPermissionDenial[]`; lines 2417–2422 give `{tool_name; tool_use_id; tool_input; auto_mode_unchecked?}`. This shape contains no deciding rule or component. The stream event at line 2386 “skips any denial decided on the `PreToolUse` hook path” and is “best-effort”. Whether hook-path denials appear in the result's `permission_denials` is unspecified; UC-3 de-duplicates matching ids without assuming either answer. The remaining limitation is the Open question below.
+
+### Runtime and hook seams
+
+- `plugins/sdlc/bin/aisdlc:1074-1093`: `omp_result`, with no `permission_denials`; `:1116-1120`: runner-written omp header; `:1127`: headless omp invocation.
+- `plugins/sdlc/bin/aisdlc:1148-1181`: `invoke_claude`; `:1155-1157` selects the permission mode, settings and JSON output; `:1162-1163` selects data-only flags; `:1179` supplies the existing headless environment flag. The Claude claims are bounded by the quoted contracts above.
+- `plugins/sdlc/bin/aisdlc:1187-1196`: `collapse_result`; `:1268-1378`: `run_phase`; `:1308-1310`: phase invocations; `:1313`: result collapse; `:1341`: model result text appended verbatim; `:1351`, `:1356`, `:1376`: runner-written FAILED/ok lines.
+- `plugins/sdlc/bin/aisdlc:2933-2951`: `execute_task` failure branch; `:2934-2937` builds `hint`, `:2945` builds the ordinary phase error, `:2947` stores `.error`, `:2950` prints the `✗` line with its worktree tail, and `:2951` already prints the `aisdlc logs` command. The refusal suffix is appended after any existing `hint` value, never replacing it: `phase 'implement' failed (BLOCKED.md written) (2 tool call(s) refused — see implement.log)`. `scope-check` and `verify` are not model phases and never carry it. Existing review-specific error wording at `:2938-2942` is preserved.
+- `plugins/sdlc/bin/aisdlc:2884-2893`: GH-52 no-change failure returns before the ordinary failure branch; its `.error` at `:2886` and `✗` line at `:2891` also need the UC-3 refusal suffix when `<n>` > 0. `evals/harness/selftest.sh:283` pins the no-refusal error and remains unchanged. `tool call(s)` is literal, not pluralised; `<n>` = 0 adds no suffix on either failure path.
+- `plugins/sdlc/hooks/guard:41-48`: `deny()` is shared by tool guards and `stop_check` (`:208`, denial at `:309`). Only payloads carrying `tool_name` are eligible for a record; a Stop denial is not a refused tool call.
+- `plugins/slop-guard/lib/hook.sh:100-106`: `hook_deny` delegates an actual denial to `hook_secret_deny` (`:111-118`); `:124-141`: `hook_ask`, including the headless suffix. Record exactly once even along the delegation path. Advisory `hook_deny`/`hook_ask` are context, not denials; secret denials remain denials in advisory mode (`:108-118`).
+- `plugins/sdlc/extensions/omp.mjs:45` and `plugins/slop-guard/extensions/omp.mjs:83` inherit `process.env`. omp payloads carry no `tool_use_id` (`plugins/slop-guard/extensions/omp.mjs:222-262`, `plugins/sdlc/extensions/omp.mjs:97`, `:126`), so an omp record's id is always `null` and id de-duplication is a no-op there. Both sdlc omp guard payloads lack `tool_name` (`plugins/sdlc/extensions/omp.mjs:97` bash, `:126` write), so on omp no aisdlc-guard denial is ever recorded and only Slop Guard records appear; do not change the adapters to manufacture a record.
+- **Added:** Interface decision: retain `AISDLC_DENIALS_FILE=<task dir>/<phase>.denials.jsonl`, with one JSON object per actual eligible denial: `{source: "guard"|"slop-guard", tool, tool_use_id, reason}`. `tool` comes from `tool_name`; an absent id becomes `null`; `reason` is the first line of the hook's own reason text as emitted. The record adds no `tool_input` field. Each record is appended by a single write of one `jq -c` line (`>>`, no read-modify-write, no lock); concurrent guard and Slop Guard hooks may both write. `<n>` counts distinct tool calls across hook records and unmatched `permission_denials`: shared non-null `tool_use_id` values count once; null ids count one each. UC-3 still prints every hook record.
+- **Added:** Single lifecycle rule: `run_phase` truncates that file once immediately before `plugins/sdlc/bin/aisdlc:1308`/`:1310`, and exports the variable only for that phase invocation. `invoke_claude`/`invoke_omp` never truncate it. `readiness_check` calls (`:653`, `:657`) and verify commands (`:2164`) run without the variable. Retries and subsequent phases cannot inherit records; any fallback invocation within the same phase shares its file.
+- **Added:** The environment contract extends the existing headless-flag mechanism. Claude-hook inheritance is an inference from the runner's existing `AISDLC_HEADLESS` mechanism at `plugins/sdlc/bin/aisdlc:1179`, not a newly documented Claude guarantee; exercise the contract offline through inherited stub environments.
+- A Slop Guard without this contract — the independent repository via `SLOPGUARD_PLUGIN_DIR`, or a marketplace installation preserved by `claude_guard_installed` (`plugins/sdlc/bin/aisdlc:1141-1145`, `:1295-1297`) — writes no record. On Claude its denials appear under UC-4 only if the CLI lists hook-path denials in `permission_denials`, which the quoted SDK docs leave unspecified; otherwise, and always on omp, they are not reported. In neither case is a hook denial attributed to Claude Code's rules as a certainty: UC-4 says the runner cannot tell.
+
+### Co-changes and tests
+
+- `.claude/playbooks/hook.md:30-35` requires the relevant spec/docs and changelog co-changes. Update `plugins/slop-guard/CHANGELOG.md:5` (`## Unreleased`) and `docs/slop-guard-spec.md:255-258` (§3.7 environment contract) beside the existing headless flag. No policy change or adapter change is needed for side-file instrumentation.
+- `plugins/sdlc/bin/aisdlc:3801-3805` is the current help paragraph; `docs/ai-sdlc.md:590-604` is the current Failure modes table. GH-103-a replaces/extends these first; this slice documents its new hook/permission log labels and phase-log hint, including the exact qualifier replacement named in Scope. Preserve every GH-103-a literal sentence and UC-6a pattern assertion.
+- `plugins/slop-guard/tests/hook_test.sh:177-199` covers headless asks and advisory decisions. Extend it for side-file assertions, not a second decision contract.
+- `plugins/sdlc/tests/run-tests:17-40` explicitly sources its tests; source any new denial-record test there.
+- `evals/harness/stub-claude:53-65` emits the result envelope and currently has no `permission_denials`; `evals/harness/stub-omp:57-59` delegates to that stub with the inherited environment. Extend offline fixtures for matching/unmatched ids, omitted/empty lists, hook records and both runtimes. Runner integration assertions belong in `evals/harness/selftest.sh`.
+- Test names retain the parent traceability prefix `GH-103 UC-<k>` (including `GH-103 UC-6b`), not renumbered slice-local ids. Vocabulary: `pipeline-contracts`; no API-contract directory or ADR exists in the project profile.
+
+## Acceptance criteria
+
+All rows below are **Added:** inferred runtime behaviour beyond the issue's documentation scope. Existing UC ids are preserved; UC-6b is the runtime half of the source UC-6. UC-1, UC-6a, UC-7, UC-8 and UC-9 belong to GH-103-a.
+
+| id | actor | action | expected observable result | test |
+|----|-------|--------|----------------------------|------|
+| UC-2 | guard or Slop Guard hook | Denies a tool call whose payload carries `tool_name`, with `AISDLC_HEADLESS=1` and `AISDLC_DENIALS_FILE` set; cases: guard `deny()`, balanced Slop Guard `hook_deny`, `hook_secret_deny`, and headless `hook_ask` | Exactly one record per denial in the Context format is appended. Stdout, stderr and exit status match today's byte for byte. With the variable unset, outside headless mode, or with a payload lacking `tool_name`, no record is written; specifically a `stop_check` denial writes no record. Advisory `hook_deny` and `hook_ask` append no record, including with the headless flag set; advisory secret denial still records an actual eligible denial. An unwritable file leaves the decision and outputs unchanged. | unit |
+| UC-3 | operator | Runs a Claude or omp phase whose denials file holds a hook record | The phase log gets one line per record: `tool call refused by hook (<source>): <tool> — <reason>`, on successful and failed phases alike. A `permission_denials` entry with the same non-null `tool_use_id` is not listed again. `<n>` is recomputed in `execute_task` from `<phase>.denials.jsonl` plus unmatched `permission_denials` in `<phase>.json`: shared non-null ids count once, null ids count one each, and every hook record still gets its own log line. No new `task.json` field stores it. When a model phase fails with `<n>` > 0, append ` (<n> tool call(s) refused — see <phase>.log)` after any existing `hint`, never replacing it. With no existing hint the ordinary `.error` reads `phase '<phase>' failed (<n> tool call(s) refused — see <phase>.log)`; with a blocked file it reads `phase 'implement' failed (BLOCKED.md written) (2 tool call(s) refused — see implement.log)` for two distinct refused calls. The `✗` line retains `· worktree kept at <wt>` and the existing next-line `aisdlc logs <id>` command. Existing review-specific error wording is preserved; `scope-check` and `verify` never gain a refusal suffix. The GH-52 no-change failure (`plugins/sdlc/bin/aisdlc:2886`, `:2891`) carries the same suffix: `.error` reads `phase 'implement' failed — it changed no file; see implement.json for why (<n> tool call(s) refused — see implement.log)` and its `✗` line reads `  ✗ <id> — implement changed no file (<n> tool call(s) refused — see implement.log) · worktree kept at <wt>`. With `<n>` = 0 neither failure path gains a suffix; the no-change outputs remain byte-identical to today (`evals/harness/selftest.sh:283` unchanged). `tool call(s)` is literal, not pluralised. | integration |
+| UC-4 | operator | Runs a Claude phase whose result lists a `permission_denials` entry with no matching hook record | One phase-log line per unmatched entry: `tool call refused by Claude Code permissions: <tool> <input≤200> — the runner cannot tell whether a deny or ask rule (.aisdlc/settings.json or another settings source), an action Claude Code never auto-approves, or a hook outside the aisdlc record refused it`. `<input≤200>` is single-line tool input truncated to 200 characters. Tests assert the label and the phrase `the runner cannot tell`. The label describes the CLI's reported class, not proof of a rule match; contract-less Slop Guard coverage is conditional as described in Context. | integration |
+| UC-5 | operator | Runs a Claude phase that fails with no hook record and an empty or absent `permission_denials` field (older CLI) | The phase log contains no line starting `tool call refused`; no runner output attributes the failure to permissions. For an ordinary phase failure with no existing hint, `.error` is `phase '<phase>' failed` and the `✗` line is `  ✗ <id> — <phase> failed · worktree kept at <wt>` (no suffix). Existing hint/review handling is unchanged; the GH-52 no-change path keeps the exact zero-count outputs specified in UC-3. | integration |
+| UC-6b | operator | Reads the runner-written parts of the UC-3/UC-4 lines (label, tool, UC-4 causes text) and the `✗` line | None matches `Bash\(make`, `stalls[^.]*add it`, `advisory`, `enforcement_mode`, `AISDLC_HEADLESS`, `skip-permissions`, or `(disable\|uninstall\|remove) [^.]*(hook\|guard)`. For omp, only runner-written text in the phase log — the `=== omp -p` header, UC-3 labels/tools and FAILED/ok lines — contains neither `bypassPermissions` nor `settings.json`; hook-authored reason text, rendered tool input, model-authored result text and raw runtime output are not subject to these checks. | integration |
+
+## Non-functional
+
+- Hook recording is best-effort: a write failure must not change a decision, exit status, stdout or stderr. No record outside headless tool calls; the record adds no `tool_input` field, and the hook's own first-line reason text is recorded as emitted.
+- Use only the single `run_phase` truncation rule in Context. Readiness and verify must not receive the variable, even after a model phase has run; neither invocation helper owns file lifecycle.
+- Each record is appended by a single write of one `jq -c` line (`>>`, no read-modify-write, no lock); concurrent hooks may both record the same call. `<n>` counts distinct non-null ids across hook records and unmatched permission entries; null ids count one each. Every hook record remains visible in its own log line.
+- Every refusal diagnostic occupies one log line. UC-4's rendered tool input is single-line and truncated to 200 characters. UC-6b checks runner-written text, not the hook's reason or rendered input.
+- The literal ` (<n> tool call(s) refused — see <phase>.log)` suffix is appended after any existing hint only when `<n>` > 0, including on the GH-52 no-change path; zero adds nothing. `scope-check` and `verify` never receive it.
+- Diagnostics report observed refusals, not the cause of the entire phase failure. A successful phase may contain refusals, and an unrecorded hook may remain invisible; no absence of a record proves permission rules were responsible.
+- Tests are offline, deterministic and use `evals/harness/stub-claude` / `stub-omp`; no paid calls. Include no-signal, advisory-context, Stop, write-failure, id de-duplication, phase/retry reset and data-only/verify exclusion cases; two records with one id produce one line each and `<n>` = 1. Cover GH-52 with/without refusals and composition with an existing BLOCKED hint. Keep existing decision assertions intact.
+
+## Open questions
+
+- [ ] **Distinguishing a `deny` rule from the other permission-layer refusals.** The issue asks the diagnostics to tell a hook denial from a `deny` rule. This spec tells an aisdlc hook apart from the rest (UC-3 vs UC-4). Within the permission layer, `--output-format json` exposes no decider (Context, `SDKPermissionDenial`). The options are: (a) report the permission-layer class honestly as “cannot tell which” (UC-4); (b) switch Claude phases to `stream-json` and read `decision_reason_type`, which is best-effort and changes how cost, turns and session ids are read; (c) match `tool_input` against `.aisdlc/settings.json` deny patterns in bash, which re-implements Claude's matcher and would drift. **Recommendation: (a)** in this ticket, with (b) as its own ticket if the distinction proves needed in practice. This question must be resolved before approval.
