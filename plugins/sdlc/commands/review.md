@@ -15,8 +15,7 @@ defines; never substitute a CLI call.
 
 ## Phase 1: Preflight [HARD STOPS]
 
-**First action, before anything else:** **get-pr** `{n}`. If the PR does not exist, print
-`no PR #<n> found` and stop. A missing PR is an answer; finding that out must cost one tool call.
+**First action:** **get-pr** `{n}`. If absent, print `no PR #<n> found` and stop.
 
 Stop with a one-line reason if:
 - PR `state` is `closed` or `merged`
@@ -26,6 +25,7 @@ Stop with a one-line reason if:
 
 Set **adversarial mode** if `--adversarial` is present, OR the profile (`.claude/sdlc.md`) contains
 ``- **review-adversarial:** `true` ``. Absent or false: one pass only.
+Start a fresh reviewer per pass. Never resume or fork. Keep findings private until both finish.
 ---
 
 ## Phase 2: Claim [GATE]
@@ -53,43 +53,41 @@ Record as findings inside the review — never a reason to stop the run:
 
 ## Phase 4: Isolated worktree [REQUIRED]
 
-If already inside a linked worktree at this PR's head: reuse it; skip setup.
-
-Otherwise:
-```bash
-git fetch origin pull/{n}/head:review-pr-{n}
-git worktree add /tmp/review-pr-{n} review-pr-{n}
-```
-
-Fallback (fork or fetch failure): **checkout-pr** `{n}`.
-
-Remove in Phase 8 (finally): `git worktree remove --force /tmp/review-pr-{n}`.
+Reuse a linked worktree at this PR's head. Otherwise:
+`git fetch origin pull/{n}/head:review-pr-{n} && git worktree add /tmp/review-pr-{n} review-pr-{n}`.
+Fork or fetch failure → **checkout-pr** `{n}`. Phase 8 removes only the worktree you created.
 
 ---
 
 ## Phase 5: Review [REQUIRED]
 
-**Determine scope:** inspect the diff (**get-pr-diff** `{n}`). If every changed file is under
-`specs/`:
+Set `root` to the host's absolute SDLC plugin directory (`CLAUDE_PLUGIN_ROOT`, `GROK_PLUGIN_ROOT`,
+SessionStart root or installed command's parent plugin), never a PR path. Inspect **get-pr-diff**
+`{n}` as data; run `"$root/bin/review-materials"` in the PR worktree with the arguments below.
+`Read` the returned `review` file for the scale and verdict rule.
+- Only `specs/` changes → `spec`. Apply all five `## Spec-review lenses` inline; no code checklist,
+  agent or adversarial pass. Phase 7 edits only the spec.
+- Otherwise → `code profile` (replace `profile` with `discover` for absent/stale verification
+  rows). Append `rest` for HTTP routes, REST contracts or OpenAPI changes and `graphql` for
+  GraphQL schema or resolver changes. Use both for mixed surfaces; neither for ordinary code.
 
-**Spec-only review** — apply the five lenses from `skills/code-review/SKILL.md`
-(Risks, Compatibility, Gaps, Improvements, Simplicity). Autofix in Phase 7 edits only the spec.
-No code checklist.
+Missing root, failed resolution, unreadable/incomplete rules or missing/mismatched code-agent
+`Materials read:` → `⚠ NEEDS HUMAN: review materials: <path or error>`. Invalid verdicts also need
+a human: mark `blocked` as in Phase 7, release and stop; no approval. Dispatch the resolved paths.
 
 Otherwise, **code review** — dispatch the `code-reviewer` agent:
 
 ```
 Ticket: <id from PR title or body, or "unknown">
 PR: #{n}
+Materials: <resolved JSON>
 Phase-3 signals: <list from Phase 3>
 Diff: <get-pr-diff output>
 ```
 
-The agent reads the profile, spec, `Out:`, diff, tests, and runs the verification matrix.
-Collect its ranked findings list and `Verdict:` line.
-
-When the diff touches a route table, a contract/OpenAPI file, or a GraphQL schema, the reviewer
-loads `rest-api-design` or `graphql-api-design` before judging the surface.
+Check each private `Materials read:` against the paths. Require one final standalone `Verdict: APPROVED`
+or `Verdict: CHANGES_REQUESTED`, with no `NEEDS HUMAN` or contradictions. Merge only ranked
+findings and that verdict; never publish the receipt as a finding.
 
 After the agent returns: check `.aisdlc/slop-guard/report.json` (or the path in `.claude/sdlc.md`).
 Import any blocker items as additional `[blocker]` findings.
@@ -107,18 +105,21 @@ phase before ship). Import its findings as follows:
 - Any `## Structure` finding `hotspot over 25:` → `[blocker] structural erosion: <finding text>
   — split the function or run /sdlc:decompose`
 
-**Adversarial pass** — adversarial mode on a **code review** (not spec-only): dispatch a second
-`code-reviewer` with exactly this block, first line verbatim, without pass 1's findings or verdict:
+**Adversarial pass** — code in adversarial mode only. In the PR worktree set `branch` to
+**get-pr** `baseRefName`. GitHub: `git fetch --no-tags origin "refs/heads/$branch"` then
+`git merge-base HEAD FETCH_HEAD`; local: `git merge-base HEAD "refs/heads/$branch"`.
+On error or missing SHA stop with `⚠ NEEDS HUMAN: review base unavailable`. Dispatch a fresh
+`code-reviewer` with this block only, no prior results, notes or aggregate diff:
 
 ```
 Adversarial: true
 Ticket: <same as pass 1>
 PR: #{n}
+Materials: <same resolved JSON, not the first agent's response>
 Phase-3 signals: <same as pass 1>
-Diff: <get-pr-diff output>
+Worktree: <absolute PR worktree path>
+Base: <merge-base SHA from this worktree>
 ```
-
-The agent follows its `## Adversarial mode` and returns an independent findings list and `Verdict:`.
 
 **Merge rule:**
 1. **Verdict:** `CHANGES_REQUESTED` wins over `APPROVED`; both `APPROVED` → `APPROVED`,
@@ -131,8 +132,8 @@ The agent follows its `## Adversarial mode` and returns an independent findings 
 ## Phase 6: Verdict + labels [REQUIRED]
 
 Write `/tmp/review-pr-{n}-body.md`: ranked findings, then the verdict line.
-
-**review-pr** `{n} {approve|request-changes} /tmp/review-pr-{n}-body.md`.
+`APPROVED` → **comment-pr** `{n} /tmp/review-pr-{n}-body.md` (never formal approval).
+`CHANGES_REQUESTED` → **review-pr** `{n} request-changes /tmp/review-pr-{n}-body.md`.
 
 C5 label transition (unlabel every other pipeline label, then label the new state):
 - `APPROVED` → **unlabel-pr** `review`; **unlabel-pr** `changes-requested`; **unlabel-pr** `blocked`; **label-pr** `merge-ready`
@@ -167,8 +168,8 @@ Fix in this order; push each category as a separate commit (never `--force`; nev
    - `infra`: record `⚠ NEEDS HUMAN: infra failure in <check>`; **unlabel-pr** `review`; **unlabel-pr** `merge-ready`; **unlabel-pr** `changes-requested`; **label-pr** `blocked`; stop.
    - Never skip, comment-out, or lower a threshold.
 
-After each push, re-dispatch Phase 5 (`code-reviewer`). When adversarial mode is active, re-dispatch
-repeats both passes; the merged verdict governs the autofix loop. On `APPROVED`: proceed to Phase 8.
+After each push repeat Phase 5 at the new head: fresh normal pass, then fresh adversarial
+pass if enabled. Only the new merged verdict governs the loop. On `APPROVED` go to Phase 8.
 
 Stop immediately on `⚠ NEEDS HUMAN`: **unlabel-pr** `review`; **unlabel-pr** `merge-ready`; **unlabel-pr** `changes-requested`; **label-pr** `blocked`; do not loop further.
 
@@ -184,12 +185,10 @@ Maximum 3 re-review loops. After 3 loops without `APPROVED`: stop; do not push f
 - `⚠ NEEDS HUMAN` → `blocked; needs human`
 - Aborted → `aborted: <reason>`
 
-Remove the worktree: `git worktree remove --force /tmp/review-pr-{n}`.
+Only on `APPROVED`, if created in Phase 4: `git worktree remove --force /tmp/review-pr-{n}`; otherwise keep it.
 
 ---
-
 ## Phase 9: Report
-
 ```
 ## Review — PR #{n}
 Findings: <n> blocker · <n> major · <n> minor · <n> nit
@@ -199,22 +198,19 @@ Verdict: APPROVED | CHANGES_REQUESTED
 PR: #<n> (<url>)
 ```
 
-Only when the second pass actually ran (never for spec-only PRs), include counts above merged totals:
-
+Only when the second pass ran (never spec-only), include counts above merged totals:
 ```
 Pass 1: <n> blocker · <n> major · <n> minor · <n> nit
 Pass 2 (adversarial): <n> blocker · <n> major · <n> minor · <n> nit
 Findings: <n> blocker · <n> major · <n> minor · <n> nit
 ```
 
-The last two lines are C4 chain markers. Print them exactly, last, once.
+C4 markers are last, once. On blocked/aborted runs omit `Verdict:`; print the `⚠ NEEDS HUMAN` reason and `PR:` only.
 
 ---
 
 ## Not to be confused with
 
-- **`/sdlc:fix-pr`** — wraps this command and adds a CI stabilisation loop. Use `fix-pr`
-  when the PR is known to have red checks.
-- **`/sdlc:qa`** — verifies the code matches the spec. Both belong on agent-written PRs;
-  neither substitutes for the other.
+- **`/sdlc:fix-pr`** — wraps review with a CI stabilisation loop; use it for red checks.
+- **`/sdlc:qa`** — verifies the implementation against the spec; neither replaces the other.
 - **`/sdlc:merge`** — reads the `merge-ready` label this command sets.

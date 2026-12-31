@@ -14,6 +14,8 @@ bad() { printf '  FAIL  %s: %s\n' "$1" "$2"; FAIL=$((FAIL + 1)); }
 
 printf 'sdlc hook test suite\n\n'
 
+# shellcheck source=agent_registration_test.sh
+. "${TESTS_DIR}/agent_registration_test.sh"
 # shellcheck source=grok_hook_test.sh
 . "${TESTS_DIR}/grok_hook_test.sh"
 # shellcheck source=guard_stop_test.sh
@@ -22,14 +24,20 @@ printf 'sdlc hook test suite\n\n'
 . "${TESTS_DIR}/guard_write_test.sh"
 # shellcheck source=omp_adapter_test.sh
 . "${TESTS_DIR}/omp_adapter_test.sh"
+# shellcheck source=router_check_test.sh
+. "${TESTS_DIR}/router_check_test.sh"
 # shellcheck source=size_budget_test.sh
 . "${TESTS_DIR}/size_budget_test.sh"
 # shellcheck source=test_path_test.sh
 . "${TESTS_DIR}/test_path_test.sh"
 # shellcheck source=structure_test.sh
 . "${TESTS_DIR}/structure_test.sh"
+# shellcheck source=review_materials_test.sh
+. "${TESTS_DIR}/review_materials_test.sh"
 # shellcheck source=symlink_install_test.sh
 . "${TESTS_DIR}/symlink_install_test.sh"
+# shellcheck source=merge_gate_test.sh
+. "${TESTS_DIR}/merge_gate_test.sh"
 
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 [ "$FAIL" -eq 0 ] || exit 1

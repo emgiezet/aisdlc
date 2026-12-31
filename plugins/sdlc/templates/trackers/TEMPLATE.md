@@ -52,8 +52,9 @@ equivalent, comment formatting}
 ### label-pr         {n} {label}
 ### unlabel-pr       {n} {label}
 ### assign-pr        {n} {user}
-### review-pr        {n} {approve|request-changes} {body-file}
-### merge-pr         {n} → squash
+### review-pr        {n} request-changes {body-file} → never accepts approve
+### check-merge      {n} {entry} → read-only four gates, return preview or first refusal
+### merge-pr         {n} {entry} → require four gates and native confirmation of repo, PR, base, head SHA and entry; recheck before approval + squash, otherwise refuse
 ### get-pr-diff      {n}
 ### get-pr-checks    {n} → name, state, link
 ### get-run-failed-logs {run-id}

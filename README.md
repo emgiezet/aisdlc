@@ -7,7 +7,7 @@
 
 <p align="center">
   <a href="https://skills.sh/emgiezet/aisdlc"><img src="https://img.shields.io/badge/install%20via-npx%20skills-blue.svg" alt="Install via npx skills" /></a>
-  <a href=".claude-plugin/marketplace.json"><img src="https://img.shields.io/badge/claude%20code%20plugin-0.2.0-8A2BE2.svg" alt="Claude Code plugin 0.2.0" /></a>
+  <a href="https://github.com/emgiezet/aisdlc/releases/latest"><img src="https://img.shields.io/github/v/release/emgiezet/aisdlc" alt="Latest aisdlc release" /></a>
   <a href=".github/workflows/validate.yml"><img src="https://github.com/emgiezet/aisdlc/actions/workflows/validate.yml/badge.svg" alt="Validate" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green.svg" alt="License: MIT" /></a>
 </p>
@@ -47,11 +47,12 @@ specs and tests the way this harness expects. Drop `--skill '*'` to cherry-pick.
 
 See `install.sh` (or run it) for the exact per-host steps.
 
-**Queue runner — Claude Code only:**
+**Queue runner (omp or Claude Code):** run this from the root of your aisdlc checkout.
+If you already have `aisdlc` on your `PATH`, see [Update the CLI symlink](#update-the-cli-symlink).
 
 ```bash
-# requires the claude CLI; does not work with Codex or Grok
-ln -s ~/.claude/plugins/marketplaces/aisdlc/plugins/sdlc/bin/aisdlc ~/.local/bin/aisdlc
+mkdir -p "$HOME/.local/bin"
+ln -s "$PWD/plugins/sdlc/bin/aisdlc" "$HOME/.local/bin/aisdlc"
 ```
 
 To use the independent [Slop Guard repository](https://github.com/emgiezet/slopguard)
@@ -133,13 +134,68 @@ Two halves, updated separately: **the harness** — commands, skills, templates 
 | Claude Code | `/plugin update sdlc@aisdlc` |
 | Codex | `codex plugin marketplace upgrade` for a git source; `git -C <checkout> pull` for a local path |
 | Grok | `git -C <checkout> pull`, then reinstall from `/plugins` |
-| omp | `omp plugin upgrade sdlc@aisdlc` |
+| omp | [Refresh the marketplace and upgrade the installed plugins](#upgrade-omp-plugins) |
 
-**Is there a newer one?** `aisdlc version --check` reads the published version straight from the
-marketplace manifest on GitHub (`raw.githubusercontent.com`, 5s timeout, no token, no telemetry)
-and prints `current`, `update available` with the command for each host, or `unreachable` when
-offline. `/sdlc:update` runs the same comparison in its first phase, reports it, and proceeds
-either way — syncing your repo to the plugin you actually have installed is correct regardless.
+### Upgrade omp plugins
+
+Run `omp plugin marketplace list` to find the `aisdlc` source and `omp plugin list` to see
+which plugins you installed. A local marketplace reads files from the listed directory.
+Upgrading the plugin alone can leave you on an old version if that checkout is out of date.
+
+- **Same directory:** for a clean checkout tracking `main`, run `git -C /path/to/aisdlc pull --ff-only`.
+  Then run `omp plugin marketplace update aisdlc`. For a remote marketplace, just run the latter.
+- **New directory or pinned release:** if the source is a working branch or a previous release
+  tag, leave it alone. Choose a [release tag](https://github.com/emgiezet/aisdlc/releases/latest)
+  and clone it into a fresh directory. Keep the old path handy in case you need to restore it.
+
+```bash
+tag=v0.20.1  # example; use the tag you want
+root="${XDG_DATA_HOME:-$HOME/.local/share}/aisdlc/releases/$tag"
+git clone --depth 1 --branch "$tag" https://github.com/emgiezet/aisdlc.git "$root"
+```
+
+Only after the clone succeeds, switch the existing `aisdlc` registration. Omp won't accept
+two sources with the same name. Removing the registration leaves installed plugins in place.
+If adding the new source fails, add the old path back before continuing.
+
+```bash
+omp plugin marketplace remove aisdlc && omp plugin marketplace add "$root"
+```
+
+For either route, upgrade each installed plugin. Skip the second command if you don't use
+`slop-guard@aisdlc`. The plugins have independent versions. This does not update the separate
+`slopguard` CLI installed with `uv`.
+
+```bash
+omp plugin upgrade sdlc@aisdlc
+omp plugin upgrade slop-guard@aisdlc
+omp plugin list
+```
+
+**Restart omp** to load the updated commands, skills and hooks. Compare both installed versions
+with the release notes. The `aisdlc` executable on your `PATH` may still point elsewhere.
+
+### Update the CLI symlink
+
+If your checkout moved, set `root` to its new absolute path (the tagged clone above already
+sets it). Check `command -v aisdlc` first. For the quickstart layout, update only an existing
+symlink, never a package-managed executable:
+
+```bash
+cli="$HOME/.local/bin/aisdlc"
+if [ -L "$cli" ] && [ -n "${root:-}" ] && [ -x "$root/plugins/sdlc/bin/aisdlc" ]; then
+  ln -sfn "$root/plugins/sdlc/bin/aisdlc" "$cli"
+fi
+command -v aisdlc
+aisdlc version --check
+```
+
+If the version is still old, check which directory comes first on `PATH`. `aisdlc version --check`
+compares the runner with the marketplace manifest on GitHub, not with omp's plugin cache.
+Offline it still prints the local version. `/sdlc:update` makes the same check and continues
+with the installed plugin even if GitHub is unreachable.
+
+### Update each project
 
 No plugin manager touches your router, playbooks, rules, profile or descriptors — a silent rewrite
 of your agent configuration is precisely what you do not want. The price of that guarantee is
@@ -154,7 +210,7 @@ that names it fails mid-run. `/sdlc:update` closes that gap, in the repo, after 
 
 | Re-synced — the machine-readable contract | Reported only — yours to change |
 |---|---|
-| Descriptor operations missing from `.claude/trackers/*.md` and `.claude/browsers/*.md`, copied byte-for-byte; bodies already there are never rewritten, local extras never deleted | Router rows in `CLAUDE.md` pointing at playbooks that do not exist |
+| Descriptor operations missing from `.claude/trackers/*.md` and `.claude/browsers/*.md`, copied byte-for-byte; bodies already there are never rewritten, local extras never deleted | Router rows in `CLAUDE.md` naming a missing file or an `/sdlc:` command the installed plugin lacks |
 | Profile fields new in `.claude/sdlc.md`, added with their default and comment; an answered field is never overwritten | Playbook templates this version ships that your router has no row for |
 | `.aisdlc/config.json` keys the queue runner reads, added with defaults; existing values left alone | Line budgets (`CLAUDE.md` ≤ 90, playbooks and rules ≤ 70) and rules whose `paths:` now match nothing |
 | Pipeline labels under `github`, the specs directories, the `.aisdlc/` exclude | |
@@ -201,6 +257,19 @@ functions that grew past CC 10 or CC 25; `verify` runs the
 every spec `UC-<n>` is named by a changed test and that no test was deleted or switched off (a
 deletion retired in `.claude/retired-tests` on the base passes), and ship does not run without its PASS.
 
+`/sdlc:init` uses the installed `bin/verify-config --write .` helper to set `verify` from the
+profile's all-in-one command or the stack checks. It splits multi-command cells, ignoring
+placeholders and annotations; no discovered commands means `[]` and a queue-blocking warning.
+For existing projects, `/sdlc:update` shows the helper's read-only proposal before approval.
+The helper is the only config writer in init/update: `--defaults '<JSON>'` adds absent settings,
+and `--stamp '<version>'` updates the version only after a complete, successful update.
+A present `verify` value is preserved byte-for-byte, even `[]`, while adding other defaults
+or changing the version. `--check` never writes, and failed or incomplete updates never stamp.
+If your phases include `verify`, `aisdlc add` requires a non-empty array of commands before
+claiming an issue or scoring a spec, even with `--no-pr` or `--force`; refusal exits 78.
+Phase lists accept commas and whitespace (including tabs and newlines); empty lists are refused.
+`--no-pr` removes only ship and review, keeping scope-check and verify when selected.
+
 ### Why it holds together
 
 - **The spec replaces the plan gate.** `/sdlc:implement` never asks a question: it resolves
@@ -213,8 +282,9 @@ deletion retired in `.claude/retired-tests` on the base passes), and ship does n
 - **QA and review run before a human does.** `auto-qa` re-derives the use cases from the spec
   *before* reading the code; `code-reviewer` reads the spec before the diff. `PASS`/`GAPS` is the
   first line of the PR; `APPROVED`/`CHANGES_REQUESTED` sets its label.
-- **Merging stays human.** `/sdlc:merge` checks the gates and squash-merges, but only when a person
-  runs it. The queue never merges.
+- **Merging stays human.** Automated `APPROVED` is a comment, not a formal approval.
+  `/sdlc:merge` asks you to [confirm the PR and SHA](docs/ai-sdlc.md#confirming-a-merge)
+  in a system dialog using your existing account. The queue never merges.
 - **Cost is bounded and recorded.** A per-phase spend cap, the actual cost in each task's record,
   and `/sdlc:retro` to rank what the harness cost, by cause.
 - **Evidence survives.** Every terminal task is archived locally before its worktree is removed:
@@ -224,6 +294,10 @@ deletion retired in `.claude/retired-tests` on the base passes), and ship does n
 
 
 ## 📦 Catalog
+
+[Review and QA materials](docs/ai-sdlc.md#review-and-qa-materials) come from the installed plugin,
+not a `skills/` copy in the PR. Missing rules or an invalid review outcome block approval and
+keep the worktree. Only an explicit final `Verdict: APPROVED` passes the queue's review gate.
 
 ### 🤖 Queueable commands
 
@@ -235,10 +309,10 @@ never ask, and end with a verdict and a chain marker.
 | `/sdlc:implement <T>` | Refuses anything not `approved`; one playbook; a test carrying each `UC-<n>` before its code; full CI matrix; `BLOCKED.md` rather than a broken finish. |
 | `/sdlc:qa <T>` | Independent verification: use cases re-derived from the spec, gaps closed, a browser pass with screenshots for UI use cases when a browser is configured, `qa-report.md` with `PASS`/`GAPS`. |
 | `/sdlc:ship <T> [--docs]` | Draft PR with the verdict and riskiest changes up front, a visual Change map (mermaid module graph + before/after UC table), QA report as a comment, label `review`. `--docs` ships a documentation-only branch without a spec. |
-| `/sdlc:review <pr#> [--autofix] [--adversarial]` | Spec-first review in an isolated worktree: blocker/major/minor/nit, `APPROVED` or `CHANGES_REQUESTED`, pipeline label. With `--adversarial` (or profile `review-adversarial: true`): a second independent pass; stricter verdict wins. On its own PRs an autofix loop — conflicts, then findings, then CI — with new commits only. |
+| `/sdlc:review <pr#> [--autofix] [--adversarial]` | Spec-first review in an isolated worktree: blocker/major/minor/nit, `APPROVED` or `CHANGES_REQUESTED`, pipeline label. `--adversarial` (or profile `review-adversarial: true`) adds a [fresh, commit-first pass](docs/ai-sdlc.md#independent-review-passes) without shared reviewer memory. The stricter verdict wins. Autofix uses new commits only. |
 | `/sdlc:fix-pr <pr#> [--ci-only]` | Drives one PR to `merge-ready`: base merge, review + autofix, CI stabilisation that classifies each red check (`real-bug` / `test-bug` / `flake` / `infra`) and never weakens one. |
 | `/sdlc:continue <T\|pr#>` | Resumes a `BLOCKED.md`, a `changes-requested` review, or a PR with no plan, then re-runs implement → qa. |
-| `/sdlc:autopilot <pr#> [--allow-merge]` | Diagnoses a PR's state and runs the right chain of the commands above. Never merges without the flag. |
+| `/sdlc:autopilot <pr#> [--allow-merge]` | Diagnoses and repairs a PR. Stops at `merge-ready`; the flag asks for confirmation before approval and squash. |
 | `/sdlc:review-prs` | Sweeps every unreviewed open PR, newest first, claim-aware. |
 | `/sdlc:triage <n>` · `/sdlc:root-cause <n>` | Read-only: is the bug real and unfixed (`NO_ACTION_NEEDED` / `BUG` / `FEATURE`); writes the bugfix spec from Expected/Actual; locates the minimal change surface. |
 | `/sdlc:fix-issue <n>` | The whole bug chain under one claim lock: triage → root-cause → implement → qa → ship → review. |
@@ -286,7 +360,8 @@ Installable on their own with `npx skills add emgiezet/aisdlc --skill <name>`.
 | `agent-orchestration` | The seven shapes for arranging agents — single, pipeline, fan-out, orchestrator/worker, handoff, debate, swarm — the control each one needs, the budgets, and the deterministic backbone that keeps the decision in code rather than in the model. |
 | `fleet-loop` | Running `aisdlc loop` from a session — the tracker as the work queue: which binary, the pre-flight checks, what the runner decides (approval label, claim, already-built) and what stays human. |
 
-Plus the `auto-qa` and `code-reviewer` agents, the `guard` hook, `bin/aisdlc`, and the shipped
+Plus the `auto-qa` and `code-reviewer` agents, the `sdlc-scribe` collector that runs only when
+`model_roles` is set, the `guard` hook, `bin/aisdlc`, and the shipped
 descriptors: trackers `github` and `local`, browsers `playwright` and `agent-browser`.
 
 ## 👥 Workflows by role
@@ -608,6 +683,8 @@ aisdlc logs <id>                                 # read what it actually did
 make validate       # manifests, required files, instruction budgets, shellcheck
 make selftest       # 128 assertions over the queue runner, using a stub claude and a stub omp — no API calls
 make eval-dry       # skill trigger sets, structural check only
+make skill-triggers MODEL=haiku SKILL=task-router   # paid opt-in, ANTHROPIC_API_KEY; omit SKILL for all sets
+evals/harness/skill-triggers.sh --classify <file>   # offline; keep <file>.manifest.json alongside the JSONL
 make harness-eval MODEL=haiku [SCENARIO=go-endpoint]   # the real thing; costs money
 make tool-integration              # real-binary parser tests; needs pinned toolchain (CI); skips per tool otherwise
 ```
