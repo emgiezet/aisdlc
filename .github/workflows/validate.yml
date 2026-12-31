@@ -1,5 +1,8 @@
 name: Validate
 
+permissions:
+  contents: read
+
 on:
   push:
     branches: [main]
@@ -9,9 +12,9 @@ jobs:
   validate:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: '22'
 
@@ -78,6 +81,12 @@ jobs:
         env:
           CLAUDE_PLUGIN_DATA: ${{ runner.temp }}/slopguard-tools
           CLAUDE_PLUGIN_OPTION_TOOL_SOURCE: plugin-only
+          # tflint --init fetches the AWS ruleset through the anonymous GitHub API
+          # (60 requests/hour per IP); shared runner IPs hit that limit and the
+          # install failed with "failed to install the pinned tflint AWS ruleset".
+          # tflint reads GITHUB_TOKEN for that call; the default job token with
+          # contents: read suffices to read public release metadata.
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           php --version
           python3 -m pip install uv==0.11.11 PyYAML==6.0.3
@@ -109,14 +118,14 @@ jobs:
   runner-and-fixture:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
-      - uses: actions/setup-go@v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version: '1.22'
           cache-dependency-path: evals/fixtures/sandbox/services/ledger/go.mod
 
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: '22'
 

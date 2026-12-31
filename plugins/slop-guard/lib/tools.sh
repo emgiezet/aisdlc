@@ -651,10 +651,12 @@ install_tool() {
         if [ "$name" = "tflint" ]; then
             local tflint_plugins="${CLAUDE_PLUGIN_DATA}/tools/tflint/plugins"
             mkdir -p "$tflint_plugins"
-            if ! env TFLINT_PLUGIN_DIR="$tflint_plugins" "${stage_dir}/${bin_name}" \
+            local tflint_init_out
+            if ! tflint_init_out="$(env TFLINT_PLUGIN_DIR="$tflint_plugins" "${stage_dir}/${bin_name}" \
                 --config "${CLAUDE_PLUGIN_ROOT}/configs/baseline/.tflint.hcl" \
-                --init >/dev/null 2>&1; then
+                --init 2>&1)"; then
                 printf 'slopguard: failed to install the pinned tflint AWS ruleset\n' >&2
+                printf '%s\n' "$tflint_init_out" >&2
                 exit 1
             fi
         fi
