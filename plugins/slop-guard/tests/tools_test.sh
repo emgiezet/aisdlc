@@ -471,3 +471,49 @@ else
     bad "project-only post-install message" \
         "neither expected phrase; output: $(cat "$po2_out")"
 fi
+
+# --------------------------------------------------------------------------- #
+printf '\ninstaller: tflint --init failure shows what tflint said\n'
+# --------------------------------------------------------------------------- #
+# The AWS ruleset is fetched by tflint, not slopguard; its stderr carries the
+# cause (rate limit, network, signature). Swallowing it left CI logs only
+# "failed to install the pinned tflint AWS ruleset".
+
+FAKE_TFLINT_ROOT="${TEST_WORK}/tflint-plugin"
+mkdir -p "${FAKE_TFLINT_ROOT}/configs/baseline" "${TEST_WORK}/tflint-tardir/tflint-9.9.9"
+printf 'plugin "aws" {\n  version = "0.48.0"\n}\n' > "${FAKE_TFLINT_ROOT}/configs/baseline/.tflint.hcl"
+cat > "${TEST_WORK}/tflint-tardir/tflint-9.9.9/tflint" <<'ENDTFLINT'
+#!/bin/sh
+if [ "${1:-}" = "--version" ]; then printf 'TFLint version 9.9.9\n'; exit 0; fi
+printf 'Error: Failed to fetch GitHub releases: 403 API rate limit exceeded\n' >&2
+exit 1
+ENDTFLINT
+chmod +x "${TEST_WORK}/tflint-tardir/tflint-9.9.9/tflint"
+tar -czf "${TEST_WORK}/tflint-9.9.9.tar.gz" -C "${TEST_WORK}/tflint-tardir" "tflint-9.9.9"
+TFLINT_HASH="$(_sha256 "${TEST_WORK}/tflint-9.9.9.tar.gz")"
+jq -n --arg url "file://${TEST_WORK}/tflint-9.9.9.tar.gz" --arg sha "$TFLINT_HASH" \
+    '{schema:1, tools:{tflint:{version:"9.9.9", bin:"tflint",
+        assets:{"linux-amd64":{url:$url,sha256:$sha}, "linux-arm64":{url:$url,sha256:$sha},
+                "darwin-arm64":{url:$url,sha256:$sha}}}}}' > "${FAKE_TFLINT_ROOT}/tools.lock.json"
+
+FAKE_DATA_TFLINT="${TEST_WORK}/plugin-data-tflint"
+TFLINT_FAIL_OUT="${TEST_WORK}/tflint-fail.out"
+(
+    TMPDIR="${TEST_WORK}/tmpdir-tflint"; mkdir -p "$TMPDIR"
+    TOOLS_LOCK="${FAKE_TFLINT_ROOT}/tools.lock.json"
+    CLAUDE_PLUGIN_DATA="$FAKE_DATA_TFLINT"
+    CLAUDE_PLUGIN_ROOT="$FAKE_TFLINT_ROOT"
+    install_tool "tflint"
+) > "$TFLINT_FAIL_OUT" 2>&1
+rc_tflint=$?
+
+[ "$rc_tflint" -ne 0 ] \
+    && ok "tflint ruleset failure still fails the install" \
+    || bad "tflint ruleset failure exit" "expected non-zero, got $rc_tflint"
+grep -qF "failed to install the pinned tflint AWS ruleset" "$TFLINT_FAIL_OUT" \
+    && grep -qF "403 API rate limit exceeded" "$TFLINT_FAIL_OUT" \
+    && ok "tflint ruleset failure reports tflint's own error" \
+    || bad "tflint ruleset failure output" "tflint's stderr missing: $(cat "$TFLINT_FAIL_OUT")"
+[ ! -d "${FAKE_DATA_TFLINT}/tools/tflint/9.9.9" ] \
+    && ok "tflint ruleset failure leaves no version dir" \
+    || bad "tflint ruleset failure state" "version dir kept"
