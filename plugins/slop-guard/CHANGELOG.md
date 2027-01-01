@@ -4,6 +4,12 @@ All notable changes to Slop Guard will be documented in this file.
 
 ## Unreleased
 
+- **Patch bundled `js-yaml` advisories.** Lock `js-yaml` 4.3.3 (was 4.3.2)
+  for `@eslint/eslintrc` and 5.6.1 (was 5.5.0) for `eslint-plugin-n` for
+  GHSA-2xrw-5p2q-h55j. The two remaining moderate `minimatch` advisories wait
+  on the seven-day publication hold for `minimatch` 11.0.25 (published
+  2026-12-25).
+
 ## 0.6.2
 
 - **Patch Slop Guard's bundled ESLint dependencies.** Keep ESLint on 9.39.5,
