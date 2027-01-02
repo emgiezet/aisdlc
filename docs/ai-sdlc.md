@@ -184,6 +184,35 @@ With both CLIs installed, run `node --test plugins/sdlc/tests/reviewer_memory_te
 the harness repository to inspect dispatches offline. It uses disposable homes and a loopback
 endpoint to check the inputs and tool lists, not to judge review quality.
 
+### Cross-model review in the omp queue
+
+With `aisdlc add <TICKET> --runtime omp`, the queue chooses the review model after
+`implement`. It uses the models that issued editing tools, `bash` or `eval` in the
+main session or a child, including after a fallback. Shell and eval calls count even
+when read-only: the runner cannot tell from the command whether it changed files.
+A different provider serving the same Claude, GPT or Grok family is not independent.
+
+| Implementation | Review | Fallback |
+|---|---|---|
+| Claude | GPT-6.2 Sol | Grok 4.7 |
+| GPT | Claude Sonnet 5.6 | Grok 4.7 |
+| Grok, Gemini or another family on Ollama | GPT-6.2 Sol | Claude Sonnet 5.6 |
+| Claude and GPT | Grok 4.7 | None |
+
+The queue removes **all** contributing families before taking the first two candidates
+in GPT, Claude, Grok order. The review coordinator and its agents, including `reviewer`,
+`code-reviewer` and `security-reviewer`, share that list. This overrides `model_roles.slow`
+and ordinary omp fallback routes for the review phase only. Interactive commands and
+the Claude Code runtime do not use this policy. Put fixes through implementation again:
+the queue asks the omp reviewer not to autofix its own PR.
+
+Under `.aisdlc/tasks/<id>/`, compare `implement.models.jsonl` with `review.config.yml`
+(the allowed models) and `review.models.jsonl` (observed reviewer decisions). A retry
+starts with fresh evidence. Unknown authors, no independent candidate, a missing reviewer
+approval or an out-of-scope model block automatic approval. See `review.log`; the queue
+keeps the worktree. An explicit `CHANGES_REQUESTED` remains a request for changes.
+These files are local queue state, not signed attestations or a sandbox.
+
 ### QA before humans
 
 When a queued review finishes, the local tracker records the recommendation in the lock-release
@@ -441,8 +470,9 @@ queue phases to different models without touching any agent file.
 
 Resolution is snapshotted into `task.json` at `aisdlc add` time as a `models` map covering every
 phase of that task. `run_phase` uses `.models[<phase>]` when present, falling back to `.model`.
-When `model_roles` is absent, no `models` key is written and every phase uses the task's single
-model — behaviour identical to today.
+When `model_roles` is absent, no `models` key is written and phases use the task's single
+model. In either case [omp queue review](#cross-model-review-in-the-omp-queue) selects
+an independent model instead of using the snapshot.
 
 Role values are opaque strings passed to `claude --model`; the harness never interprets them.
 Omitting a role resolves to the task's `model`.

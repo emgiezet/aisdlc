@@ -871,7 +871,7 @@ cmd_add() {
         budget_note="budget \$$budget"
     fi
     say "queued $id  ($ticket → $model on $runtime$runtime_note, $budget_note, phases: $phases)"
-    say "run it:  aisdlc run --repo $repo"
+    say "run it:  ${0##*/} run --repo $repo"
 }
 
 # --------------------------------------------------------------------------- #
@@ -1086,6 +1086,7 @@ omp_result() {
            total_cost_usd: ([$turns[] | .message.usage.cost.total // 0] | add // 0),
            expanded: $expanded,
            stop_reason: ($last.stopReason // null),
+           final_model: (if $last.provider and $last.model then "\($last.provider)/\($last.model)" else null end),
            result: (if $expanded then (if $last == null then "" else text($last) end)
                     else "Unknown command: \($prompt | split(" ") | first) — omp sent it to the model as plain text" end),
            is_error: ($end == null or $expanded == false
@@ -1101,9 +1102,16 @@ omp_result() {
 # it is for claude under bypassPermissions.
 invoke_omp() {
     local prompt="$1" model="$2" budget="$3" wt="$4" out="$5" log="$6" billing="${7:-api}" data_only="$8"
-    local sessions; sessions="$(dirname "$out")/sessions"
-
-    local -a args=(-p --mode json --no-title --approval-mode yolo --session-dir "$sessions" --model "$model")
+    local phase_name="${9:-}" task_root="${out%/*}"
+    local -a args=(-p --mode json --no-title --approval-mode yolo --session-dir "$task_root/sessions")
+    if [ "$phase_name" = review ]; then
+        args+=(--config "$task_root/review.config.yml" --models "$model")
+    else
+        args+=(--model "$model")
+    fi
+    if [ "$phase_name" = implement ] || [ "$phase_name" = review ]; then
+        args+=(--extension "$PLUGIN_ROOT/extensions/cross-review.mjs")
+    fi
     if [ "$data_only" = "true" ]; then
         # Data-only: disable all tools and load no extension-provided tools.
         args+=(--no-tools --no-extensions)
@@ -1124,7 +1132,8 @@ invoke_omp() {
     before="$(policy_fingerprint "$wt")"
     # Same two load-bearing details as invoke_claude: stdin from /dev/null, and AISDLC_HEADLESS
     # so the guard turns every `ask` into a `deny`.
-    ( cd "$wt" && AISDLC_HEADLESS=1 omp "${args[@]}" "$prompt" < /dev/null ) > "$out.stream.jsonl" 2>> "$log" || rc=$?
+    ( cd "$wt" && AISDLC_HEADLESS=1 AISDLC_OMP_PHASE="$phase_name" AISDLC_OMP_DIR="$task_root" \
+        omp "${args[@]}" "$prompt" < /dev/null ) > "$out.stream.jsonl" 2>> "$log" || rc=$?
     omp_result < "$out.stream.jsonl" > "$out"
     after="$(policy_fingerprint "$wt")"
 
@@ -1196,7 +1205,7 @@ collapse_result() {
 }
 
 # claude's command resolution, split out so run_phase reads as one path per runtime. Uses the
-# caller's locals (dynamic scope): repo id phase wt ticket model budget settings plugin_dir
+# caller's locals (dynamic scope): phase wt ticket pr_num model budget settings plugin_dir
 # billing out log.
 run_claude_phase() {
     # Commands loaded from --plugin-dir are namespaced (/sdlc:qa); an installed plugin also
@@ -1205,18 +1214,6 @@ run_claude_phase() {
     # namespace comes from the manifest, so renaming the plugin needs no change here.
     local primary alternate rc=0
     if [ "$phase" = "review" ]; then
-        # Review uses the PR number extracted after ship, not the ticket name.
-        local pr_url pr_num=""
-        pr_url="$(task_get "$repo" .pr_url "$id")"
-        if [ -n "$pr_url" ]; then
-            pr_num="$(printf '%s' "$pr_url" | grep -oE '/pull/[0-9]+' | grep -oE '[0-9]+' | head -1)"
-            [ -z "$pr_num" ] && pr_num="$(printf '%s' "$pr_url" | grep -oE '#[0-9]+' | grep -oE '[0-9]+' | head -1)"
-        fi
-        if [ -z "$pr_num" ]; then
-            printf '[%s] review FAILED — no PR number after ship\n' "$(ts)" >> "$log"
-            printf '{"type":"result","is_error":true,"num_turns":0,"result":"error: no PR number after ship","total_cost_usd":0}\n' > "$out"
-            return 1
-        fi
         if [ "$plugin_dir" = "true" ]; then
             primary="/${PLUGIN_NAME}:review ${pr_num} --autofix"
             alternate="/review ${pr_num} --autofix"
@@ -1282,7 +1279,18 @@ run_phase() {
         task_set "$repo" "$id" --arg v "$("$runtime" --version 2>/dev/null | head -1 || true)" '.runtime_version = $v'
     fi
     phase_started="$(ts)"
-    [ "$phase" = "review" ] && task_set "$repo" "$id" '.review_outcome = "BLOCKED"'
+    local pr_num="" pr_url
+    if [ "$phase" = review ]; then
+        task_set "$repo" "$id" '.review_outcome = "BLOCKED"'
+        pr_url="$(task_get "$repo" .pr_url "$id")"
+        if [[ "$pr_url" =~ (/pull/|#)([0-9]+) ]]; then
+            pr_num="${BASH_REMATCH[2]}"
+        else
+            printf '[%s] review FAILED — no PR number after ship\n' "$(ts)" >> "$log"
+            printf '{"type":"result","is_error":true,"num_turns":0,"result":"error: no PR number after ship","total_cost_usd":0}\n' > "$out"
+            return 1
+        fi
+    fi
     local guard_root
     if ! guard_root="$(guard_plugin_dir)"; then
         printf '[%s] %s FAILED — Slop Guard plugin unavailable; set SLOPGUARD_PLUGIN_DIR to its plugin root\n' \
@@ -1305,7 +1313,15 @@ run_phase() {
                 "$(ts)" "$phase" "$PLUGIN_ROOT" "$phase" >> "$log"
             return 1
         fi
-        invoke_omp "/${PLUGIN_NAME}:${phase} ${ticket}" "$model" "$budget" "$wt" "$out" "$log" "$billing" "" || rc=$?
+        if [ "$phase" = review ]; then
+            : > "$dir/review.models.jsonl" || return 1
+            if ! jq -se -f "$SCRIPT_DIR/omp-review.jq" "$dir/implement.models.jsonl" > "$dir/review.config.yml" 2>> "$log"; then
+                printf '[%s] review BLOCKED — cannot select an independent model; see implement.models.jsonl\n' "$(ts)" >> "$log"
+                return 1
+            fi
+            model="$(jq -er '.enabledModels | join(",")' "$dir/review.config.yml")" || return 1
+        fi
+        invoke_omp "/${PLUGIN_NAME}:${phase} ${pr_num:-$ticket}" "$model" "$budget" "$wt" "$out" "$log" "$billing" "" "$phase" || rc=$?
     else
         run_claude_phase || rc=$?
     fi
@@ -1361,6 +1377,17 @@ run_phase() {
     if [ "$phase" = "review" ]; then
         local outcome
         outcome="$(jq -r '.result // empty' "$out" 2>/dev/null | review_outcome)"
+        if [ "$runtime" = omp ] && [ "$outcome" = APPROVED ]; then
+            # Recheck observed identities against the original allowlist, not the on-disk overlay.
+            if ! jq -se --arg allowed "$model" --slurpfile result "$out" '
+                ($allowed | split(",")) as $models |
+                ($models | index($result[0].final_model)) != null and length > 0 and
+                all(.[]; .model as $m | .approved == true and ($models | index($m)) != null)
+            ' "$dir/review.models.jsonl" >/dev/null 2>> "$log"; then
+                printf '[%s] review BLOCKED — no independent approval; see review.models.jsonl\n' "$(ts)" >> "$log"
+                return 1
+            fi
+        fi
         task_set "$repo" "$id" --arg v "$outcome" '.review_outcome = $v'
         case "$outcome" in
             APPROVED) ;;
@@ -2714,8 +2741,12 @@ execute_task() {
     fi
 
     local log="$dir/run.log"
+    # Retries create a clean branch. Never reuse its predecessor's authors or PR.
+    if [ "$(task_get "$repo" .runtime "$id")" = omp ]; then
+        : > "$dir/implement.models.jsonl" || return 1
+    fi
     task_set "$repo" "$id" --arg b "$branch" --arg w "$wt" --arg t "$(ts)" \
-        '.branch = $b | .worktree = $w | .started = $t | .attempts = ((.attempts // 0) + 1) | .review_outcome = null'
+        '.branch = $b | .worktree = $w | .started = $t | .attempts = ((.attempts // 0) + 1) | .review_outcome = null | .pr_url = null'
     set_status "$repo" "$id" running
 
     printf '[%s] task %s (%s) base=%s branch=%s\n' "$(ts)" "$id" "$ticket" "$base" "$branch" >> "$log"

@@ -2,9 +2,9 @@
 // Real CLI dispatch, isolated homes and a loopback Messages server, not a model quality eval.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -31,7 +31,7 @@ function reply(res, model, id, call, text) {
   res.end();
 }
 
-async function exercise(t, host, memory) {
+async function exercise(t, host, memory, queue = false) {
   const home = mkdtempSync(join(tmpdir(), 'sdlc-review-'));
   t.after(() => rmSync(home, { recursive: true, force: true }));
   const cwd = join(home, 'project');
@@ -52,7 +52,7 @@ tools: Read, Grep, Glob, Bash
 memory: project
 ---
 Report the fixture result.`);
-  const stages = ['primary', 'adversarial', 'fixed-primary', 'fixed-adversarial'];
+  const stages = queue ? ['independent'] : ['primary', 'adversarial', 'fixed-primary', 'fixed-adversarial'];
   if (claude) stages.unshift('control');
   const seen = new Map();
   let firstError;
@@ -86,6 +86,7 @@ Report the fixture result.`);
         seen.set(current, { tools, preload: raw.includes(note), leaked: raw.includes(finding) });
         text = `finished-${current}.`;
         if (current.endsWith('primary')) text = `${finding}\n${text}\nVerdict: CHANGES_REQUESTED`;
+        if (queue) text += '\nVerdict: APPROVED';
       }
     }
     reply(res, body.model, ++requests, call, text);
@@ -100,8 +101,19 @@ Report the fixture result.`);
     '--settings', JSON.stringify({ autoMemoryEnabled: memory }), '--allowedTools', 'Agent',
     '--permission-mode', 'dontAsk', '--no-session-persistence', '--max-turns', '10', driver]
     : ['-p', '--no-session', '--no-title', '--plugin-dir', plugin, '--model', 'anthropic/claude-sonnet-4-6', driver];
+  if (queue) {
+    const config = join(home, 'review.config.yml');
+    const overlay = execFileSync('jq', ['-se', '-f', join(plugin, 'bin/omp-review.jq')], {
+      input: '"openai-codex/gpt-6.3-astra"', encoding: 'utf8',
+    });
+    seed(config, overlay);
+    seed(join(home, 'review.models.jsonl'), '');
+    args.splice(args.indexOf('--model'), 2, '--models', JSON.parse(overlay).enabledModels.join(','),
+      '--config', config, '--extension', join(plugin, 'extensions/cross-review.mjs'));
+  }
   const child = spawn(host, args, { cwd, timeout: 30000, stdio: ['ignore', 'pipe', 'pipe'], env: {
     PATH: process.env.PATH, HOME: home, CLAUDE_CONFIG_DIR: join(home, '.claude'), PI_CODING_AGENT_DIR: agentDir,
+    ...(queue && { AISDLC_OMP_PHASE: 'review', AISDLC_OMP_DIR: home }),
     ANTHROPIC_BASE_URL: baseUrl, ANTHROPIC_API_KEY: 'offline-fixture', CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
     DISABLE_AUTOUPDATER: '1', ENABLE_TOOL_SEARCH: 'false', HTTPS_PROXY: 'http://127.0.0.1:1', NO_PROXY: '127.0.0.1',
   } });
@@ -109,6 +121,10 @@ Report the fixture result.`);
   for (const stream of [child.stdout, child.stderr]) stream.on('data', chunk => { output += chunk; });
   const [code] = await once(child, 'close');
   assert.equal(code, 0, output);
+  if (queue) {
+    const receipts = readFileSync(join(home, 'review.models.jsonl'), 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse);
+    assert.deepEqual(receipts, [{ model: 'anthropic/claude-sonnet-5-6', agent: reviewer, approved: true }], output);
+  }
   assert.deepEqual([...seen.keys()], stages, `host dispatched ${next} tasks, observed ${[...seen.keys()]}: ${output} ${JSON.stringify(firstError)}`);
   for (const [stage, observed] of seen) {
     const control = stage === 'control' && memory;
@@ -125,3 +141,4 @@ for (const enabled of [true, false]) {
   test(`Claude reviewer, auto memory ${enabled ? 'on' : 'off'}`, t => exercise(t, 'claude', enabled));
 }
 test('omp reviewer, separate host', t => exercise(t, 'omp', false));
+test('omp queue: OpenAI implementation dispatches a real Claude reviewer', t => exercise(t, 'omp', false, true));

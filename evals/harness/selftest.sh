@@ -206,9 +206,50 @@ review_release_cases() {
     rm -f "$STUB_DIR/gh"
 }
 
+cross_review_cases() {
+    local name authors reviewer receipt want r d result
+    local gpt=openai-codex/gpt-6.2-sol claude=anthropic/claude-sonnet-5-6 grok=xai-oauth/grok-4.7
+    for name in claude gpt gemini cloud grok mixed exhausted unknown missing bypass fallback no-receipt; do
+        authors='"anthropic/claude-sonnet-5-6"' reviewer="" receipt=yes want="$gpt,$grok"
+        case "$name" in
+            gpt) authors='"gateway/openai/gpt-6.3-astra"'; want="$claude,$grok" ;;
+            gemini) authors='"antigravity-cli/gemini-4-neon"'; want="$gpt,$claude" ;;
+            cloud) authors='"ollama-cloud/deepseek-v4.1-flash"'; want="$gpt,$claude" ;;
+            grok) authors='"xai-oauth/grok-4.7"'; want="$gpt,$claude" ;;
+            mixed) authors=$'"bedrock/us.anthropic.claude-sonnet-4-6"\n"openai-codex/gpt-6.2-sol"'; want="$grok" ;;
+            exhausted) authors=$'"anthropic/claude-sonnet-5-6"\n"openai-codex/gpt-6.2-sol"\n"xai-oauth/grok-4.7"'; want="" ;;
+            unknown) authors='"gateway/opaque"'; want="" ;;
+            missing) authors=""; want="" ;;
+            bypass) reviewer="$claude"; want="" ;;
+            fallback) reviewer="$grok" ;;
+            no-receipt) receipt=no; want="" ;;
+        esac
+        r="$WORK/cross-review-$name"
+        fresh_repo "$r"
+        "$AISDLC" add SBX-1 --repo "$r" --runtime omp --phase implement,ship,review >/dev/null 2>&1
+        AISDLC_ARCHIVE=off AISDLC_STUB_AUTHORS="$authors" AISDLC_STUB_REVIEWER="$reviewer" \
+            AISDLC_STUB_RECEIPT="$receipt" "$AISDLC" run --repo "$r" --once >/dev/null 2>&1
+        d="$(ls -d "$r"/.aisdlc/tasks/*/ | head -1)"
+        result="$(task_field "$r" .review_outcome)"
+        if [ -z "$want" ]; then
+            [ "$result" = BLOCKED ] && [ "$(task_field "$r" .status)" = failed ] \
+                && [ -d "$(task_field "$r" .worktree)" ] && grep -q 'independent' "${d}review.log" \
+                && ok "omp cross-review $name: blocked, worktree retained" || bad "omp cross-review $name" "$result"
+        else
+            [ "$result" = APPROVED ] && [ "$(task_field "$r" .status)" = "done" ] \
+                && jq -e --arg want "$want" '($want | split(",")) as $m |
+                   .modelRoles.default == $m[0] and .enabledModels == $m and
+                   .retry.fallbackChains[$m[0]] == $m[1:] and .retry.fallbackChains[$m[-1]] == []' "${d}review.config.yml" >/dev/null \
+                && grep -q '/sdlc:review 7"' "${d}review.log" \
+                && ok "omp cross-review $name: $want" || bad "omp cross-review $name" "$result"
+        fi
+    done
+}
+
 # A focused entry point for the review gate; the normal selftest still runs every case below.
 if [ "${AISDLC_SELFTEST_GROUP:-}" = review ]; then
     review_outcome_cases
+    cross_review_cases
     printf '\n%d passed, %d failed, 0 skipped\n' "$PASS" "$FAIL"
     [ "$FAIL" -eq 0 ]
     exit $?
@@ -1521,8 +1562,11 @@ fresh_repo "$R"
 AISDLC_STUB_TRACE="$TRACE" "$AISDLC" run --repo "$R" --once >/dev/null 2>&1
 [ "$(task_field "$R" .status)" = "done" ] && ok "status is done" || bad "omp runtime" "status is $(task_field "$R" .status): $(task_field "$R" .error)"
 D="$(ls -d "$R"/.aisdlc/tasks/*/ | head -1)"
+cross_review_cases
 for ph in implement qa ship review; do  # verify runs in-process, no model
-    grep -q "=== omp -p \"/sdlc:$ph SBX-1\"" "$D/$ph.log" 2>/dev/null \
+    arg=SBX-1
+    [ "$ph" = review ] && arg=7
+    grep -q "=== omp -p \"/sdlc:$ph $arg\"" "$D/$ph.log" 2>/dev/null \
         && ok "$ph ran through omp as /sdlc:$ph" || bad "omp runtime" "$ph.log has no omp invocation"
 done
 [ -f "$D/implement.json.stream.jsonl" ] && ok "the raw event stream is kept" || bad "omp runtime" "no implement.json.stream.jsonl"

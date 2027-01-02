@@ -12,7 +12,8 @@ import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import crossReview from '../extensions/cross-review.mjs';
 import { tmpdir } from 'node:os';
 
 import sdlcOmpExtension, {
@@ -47,6 +48,58 @@ function makeMockPi() {
 }
 
 // ── Tests ─────────────────────────────────────────────────────────────────────
+
+function queuePhase(t, phase) {
+  const dir = mkdtempSync(join(tmpdir(), 'sdlc-cross-review-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, `${phase}.models.jsonl`);
+  writeFileSync(path, '');
+  const models = ['openai-codex/gpt-6.2-sol', 'xai-oauth/grok-4.7'];
+  writeFileSync(join(dir, 'review.config.yml'), JSON.stringify({ enabledModels: models }));
+  const pi = makeMockPi();
+  crossReview(pi, { AISDLC_OMP_PHASE: phase, AISDLC_OMP_DIR: dir });
+  return { pi, models, records: () => readFileSync(path, 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse) };
+}
+
+test('implementation follows tool issuers across fallback, not the planning or final model', async t => {
+  const { pi, records } = queuePhase(t, 'implement');
+  for (const [provider, model, name] of [
+    ['xai-oauth', 'grok-4.7', 'read'], ['anthropic', 'claude-sonnet-5-6', 'edit'],
+    ['openai-codex', 'gpt-6.3-astra', 'bash'], ['openai-codex', 'gpt-6.3-astra', 'write'],
+  ]) {
+    await pi.call('assistant_message', { message: { provider, model, content: [{ type: 'toolCall', name }] } });
+  }
+  assert.deepEqual(records(), ['anthropic/claude-sonnet-5-6', 'openai-codex/gpt-6.3-astra']);
+});
+
+for (const name of ['reviewer', 'code-reviewer', 'security-reviewer', 'security-review', 'auditor']) {
+  test(`${name}: route an independent fallback and require a completed approval`, async t => {
+    const { pi, models, records } = queuePhase(t, 'review');
+    const agent = { kind: 'sub', name };
+    const message = { provider: 'xai-oauth', model: 'grok-4.7', stopReason: 'stop',
+      content: [{ type: 'text', text: 'Verdict: APPROVED' }] };
+    const add = () => pi.call('tool_call_final', { input: { command: 'gh pr edit 7 --add-label merge-ready' } });
+    assert.deepEqual((await pi.call('before_subagent_spawn', { agent: name, modelRole: '@builder' })).model, models);
+    await pi.call('assistant_message', { message }, { agent: { kind: 'main', name: 'main' } });
+    assert.equal((await add()).block, true);
+    assert.equal(await pi.call('tool_call_final', { input: { command: 'gh pr edit 7 --remove-label merge-ready' } }), undefined);
+    await pi.call('assistant_message', { message }, { agent });
+    assert.deepEqual(records(), [{ model: models[1], agent: name, approved: true }]);
+    assert.equal(await add(), undefined);
+    message.content[0].text = 'Verdict: CHANGES_REQUESTED';
+    await pi.call('assistant_message', { message }, { agent });
+    assert.equal((await add()).block, true);
+  });
+}
+
+test('a provider switch outside the allowlist aborts and invalidates approval', async t => {
+  const { pi, records } = queuePhase(t, 'review');
+  let aborted = false;
+  await pi.call('before_provider_request', {}, { agent: { name: 'reviewer' },
+    model: { provider: 'gateway', id: 'claude-sonnet-5-6' }, abort() { aborted = true; } });
+  assert.equal(aborted, true);
+  assert.equal(records()[0].approved, false);
+});
 
 test('destructive bash (git push --force) is blocked with guard message', async () => {
   const pi = makeMockPi();
