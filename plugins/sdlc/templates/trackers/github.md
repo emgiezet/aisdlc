@@ -42,6 +42,20 @@ Returns: issue URL; number is its last path segment.
 `gh api -X DELETE repos/{owner}/{repo}/issues/{n}/labels/{label} >/dev/null 2>&1 || true`
 ### assign-issue
 `gh api -X POST repos/{owner}/{repo}/issues/{n}/assignees -f 'assignees[]={user}' >/dev/null`
+### link-blocks
+`gh api -X POST repos/{owner}/{repo}/issues/{blocked}/dependencies/blocked_by -F issue_id="$(gh api repos/{owner}/{repo}/issues/{blocker} --jq .id)" >/dev/null 2>&1 || true; gh issue view {blocked} --json body --jq .body | grep -qx 'Blocked by: #{blocker}' || { gh issue view {blocked} --json body --jq .body; printf '\nBlocked by: #{blocker}\n'; } | gh issue edit {blocked} --body-file -`
+The native dependency link is additive and best effort; the body marker is the record of truth, so
+a tracker without native dependency links behaves identically.
+### list-blockers
+`gh issue view {n} --json body --jq .body | grep -oE '^Blocked by: #[0-9]+' | grep -oE '[0-9]+' | while read -r b; do [ "$(gh issue view "$b" --json state --jq .state)" = OPEN ] && echo "$b"; done`
+Returns: one open blocker number per line; empty = takeable.
+### add-sub-issue
+`gh api -X POST repos/{owner}/{repo}/issues/{parent}/sub_issues -F sub_issue_id="$(gh api repos/{owner}/{repo}/issues/{child} --jq .id)" >/dev/null 2>&1 || true`
+Best effort; the map file's **Open tickets** table is the authoritative index.
+### list-frontier
+`gh issue list --label '{label}' --state open --json number,title,labels,assignees --limit 50 --jq '.[] | select((.assignees|length)==0) | [.number, ([.labels[].name] | map(select(startswith("decision:"))) | first // "decision:task"), .title] | @tsv'`
+Returns: TSV `number<TAB>type-label<TAB>title`. Blockers are not filtered here — the caller drops
+rows whose **list-blockers** is non-empty.
 ### get-pr
 `gh pr view {n} --json number,title,body,state,isDraft,labels,assignees,author,headRefName,baseRefName,mergeable,reviews,comments,url,files,mergeCommit`
 Returns: JSON; `mergeable` is `MERGEABLE|CONFLICTING|UNKNOWN`.
@@ -65,11 +79,11 @@ same as **unlabel-issue**.
 ### assign-pr
 same as **assign-issue**.
 ### review-pr
-`me=$(gh api user --jq .login); pr_author=$(gh pr view {n} --json author --jq .author.login)`.
-Self-authored (`[ "$me" = "$pr_author" ]`): `{ printf '🤖 Review (self-authored PR) — Verdict: %s\n' "$([ '{verdict}' = approve ] && echo APPROVED || echo CHANGES_REQUESTED)"; cat {body-file}; } | gh pr comment {n} --body-file -`; labels applied separately by the caller.
-Otherwise: `gh pr review {n} --{verdict} --body-file {body-file}` where `{verdict}` is `approve` or `request-changes`.
+`request-changes` only. Self-authored → **comment-pr**; otherwise `gh pr review {n} --request-changes --body-file {body-file}`. Never approve separately.
+### check-merge
+`"${CLAUDE_PLUGIN_ROOT}/bin/merge-gate" github {n} {entry} --dry-run` — read-only; returns a preview or first refusal.
 ### merge-pr
-`gh pr merge {n} --squash --delete-branch`
+`"${CLAUDE_PLUGIN_ROOT}/bin/merge-gate" github {n} {entry}` — the operator confirms this PR and SHA in a system dialog before approval and squash. Never automate the dialog. On refusal stop; no fallback write.
 ### get-pr-diff
 `gh pr diff {n}`
 ### get-pr-checks

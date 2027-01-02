@@ -1,12 +1,12 @@
 ---
 description: Set this repository up for the AI SDLC pipeline — survey the stacks, directories, CI commands and conventions, then generate a CLAUDE.md task router, task-scoped playbooks, path-scoped rules, and the .claude/sdlc.md project profile. Run once per repository, before the first spec. Use also to refresh the setup after the repo's shape changes.
-allowed-tools: Bash, Read, Write, Edit, Grep, Glob, Agent
+allowed-tools: Bash, Read, Write, Edit, Grep, Glob, Agent, SlashCommand
 ---
 
 # /sdlc:init
 
 The rest of the pipeline assumes three things exist: a **router** that sends each task to one
-playbook, **rules** that attach by path, and a **profile** recording what this repo actually has.
+destination, **rules** that attach by path, and a **profile** recording what this repo actually has.
 This command produces them by reading *this* repository — not by copying someone else's
 conventions, which is the failure mode that makes generic harnesses useless.
 
@@ -25,13 +25,9 @@ contain the flags `--yes` and `--discovery`.
   (three lines: problem and who has it, observable expected outcome, no blocking open question).
   On an existing profile, replace only that block. Nothing else changes.
 
-Either way you still have to read what came out. An unreviewed router quietly misroutes every task
-that follows.
-
 **This command needs an interactive session.** Writing under `.claude/` requires approval that
-Claude Code will not grant to an unattended run — deliberately, because agent configuration is
-exactly what you do not want rewritten silently. `--yes` skips *this command's* review gate, not
-that approval. In a fully headless run, expect the files outside `.claude/` to land and the
+Claude Code will not grant to an unattended run — deliberately. `--yes` skips *this command's*
+review gate, not that approval. Headless, expect the files outside `.claude/` to land and the
 playbooks and rules to be refused; Phase 4 will tell you so rather than claiming success.
 
 **Load the `task-router` skill** — it holds the three-tier model, the line budgets this command
@@ -61,9 +57,9 @@ out-of-bounds entries.
 config. Extract the **exact** commands with their flags. Check each tool is actually installed and
 say which are missing. If a single target runs everything, note it.
 
-**Test conventions.** File naming, location (beside the source or a separate tree), framework per
-stack, whether integration tests need a service running, whether there is an end-to-end runner.
-Count the existing tests — the number goes in the profile as a baseline.
+**Test conventions and tiers.** File naming, location, framework per stack, integration-test
+services, e2e runner, existing test count. Fill the tier table — unit (no socket, database or
+browser), integration, e2e — with the CI job that runs each tier and what gates a production deploy.
 
 **Task types.** This is the judgement call that matters most. Read the recent history
 (`git log --oneline -100` and the directories those commits touched) and ask: what kinds of change
@@ -90,9 +86,9 @@ Report the survey as a compact summary. Flag every fact you could not establish.
 
 Present, for approval, before writing anything:
 
-1. **The router table** — one row per task type from the survey, in the developer's words, each
-   pointing at exactly one playbook. Under 12 rows. Say which template each playbook derives from,
-   and which rows are new playbooks you would write from scratch.
+1. **The router table** — under 12 rows, one destination per task in the developer's words.
+   Name the template for each playbook or say it is new. Keep the template's `run /sdlc:…` rows
+   and final `Anything else` fallback; neither needs a playbook.
 2. **The rules files** — one per stack, with the verification block you discovered.
 3. **The invariants** — six to eight, drawn from what this repo evidently already believes (its
    commit message style, its branch protection, its error conventions). Do not invent rules nobody
@@ -134,33 +130,33 @@ Router near the top, and leave the rest alone.
 - `AGENTS.md` — copied from `templates/AGENTS.md`. This file is what makes the repository
   discoverable to Codex: without it a Codex agent has no instruction hierarchy to follow. Write it
   immediately after `CLAUDE.md` so both entry points land together.
-- `.claude/playbooks/<name>.md` — one per router row, from the matching template, rewritten with
-  this repo's real directories, real layering, and real verification commands. ≤ 70 lines each.
-  Delete template steps that do not apply here rather than leaving a hedge.
+- `.claude/playbooks/<name>.md` — one per distinct playbook path, never for a command or fallback.
+  Rewrite the matching template with this repo's directories, layering and verification commands.
+  ≤ 70 lines each. Drop steps that do not apply.
 - `.claude/rules/<stack>.md` — `paths:` frontmatter, this stack's conventions as observed in the
   code, and a copy-pasteable verification block at the end. ≤ 70 lines each.
-- `.claude/sdlc.md` — from `templates/sdlc.md`, every field answered, `none` where that is the
-  truth. **Tracker descriptor** and **Browser descriptor** are paths or `none`, never a kind name.
+- `.claude/sdlc.md` — from `templates/sdlc.md`, every field (test-tier table too) answered, `none`
+  where true; **Tracker descriptor** and **Browser descriptor** are paths or `none`, never kinds.
 - `.claude/trackers/<kind>.md` — copied byte-for-byte from `templates/trackers/<kind>.md`; the
   same for `.claude/browsers/<provider>.md` when a provider was chosen. Then run the descriptor's
   **auth-check**; a failure goes in the report, not under the rug.
 - **Verification map** stays `none` here. It describes how to drive a *running* app, which this
   command cannot observe from a static checkout — `/sdlc:verify-map` writes it, later, by
   launching the app and driving one feature.
-- `.aisdlc/config.json` — runner defaults: `{"model", "budget", "base", "workers", "label",
-  "specs_dir", "billing", "readiness_min": null, "max_open_prs": null, "max_run_usd": null}`,
-  plus `"harness_version"` set to this plugin's version (from
-  `${CLAUDE_PLUGIN_ROOT}/.claude-plugin/plugin.json`), which `/sdlc:update` compares to find
-  stale generated files. Pick `base` from the actual default branch. Set `"billing":
-  "subscription"` under a Claude Pro/Max plan (no per-token cost: the queue omits the spend cap
-  and records `cost_usd: null`, not a misleading zero); omit it or use `"api"` otherwise.
-  `"archive_transcripts": "off"` keeps transcripts out of the archive. The three `null` keys mean
-  disabled/unlimited; set a threshold to opt in. Never overwrite a value the operator set.
+- `.aisdlc/config.json` — build `<defaults>` with `model`, `budget`, `base` (default branch),
+  `workers`, `label`, `specs_dir`, and `harness_version` from `${CLAUDE_PLUGIN_ROOT}/.claude-plugin/plugin.json`.
+  Set `readiness_min`, `max_open_prs`, `max_run_usd` to `null` (disabled). Preserve operator values.
+  `billing`: `subscription` for Claude Pro/Max (no spend cap, `cost_usd: null`), otherwise `api`.
+  Omit `runtime` (auto: omp then claude) unless pinning one. `"archive_transcripts": "off"` opts out.
+  After writing `.claude/sdlc.md`, create or update config **only** through
+  `"${CLAUDE_PLUGIN_ROOT}/bin/verify-config" --write --defaults '<defaults>' .`; never serialize
+  an existing config with Write/Edit or jq. Omit `verify` from defaults: the helper derives it
+  from that profile's all-in-one or stack checks. Existing keys retain their raw JSON bytes.
 - `specs/.gitkeep` and `specs/briefs/.gitkeep` — so both directories exist before the first artefact.
-- `.gitignore` — append `.aisdlc/` if absent (the runner's state and, under `local`, the tracker's
-  files live there and are never committed).
-- Labels (`github` only): **ensure-labels** with the profile's PR label, the four pipeline labels
-  and the claim label. Six labels, created once, never renamed.
+- `.gitignore` — append `.aisdlc/` if absent (runner state and the `local` tracker; never committed).
+- Labels (`github` only): **ensure-labels** with the profile's PR label, the four pipeline labels,
+  the claim label and the six decision-map labels in the `pipeline-contracts` skill (`map`,
+  `decision`, `decision:<type>`). Twelve labels, created once, never renamed.
 
 Two rules that keep the result honest: every instruction you write must be one a weak model can
 follow without inference — an exact command, not an intention — and nothing goes in two tiers,
@@ -171,18 +167,18 @@ because a duplicated instruction that drifts is worse than a missing one.
 ## Phase 4: Verify and hand over
 
 1. **List what actually exists on disk.** `ls CLAUDE.md AGENTS.md .claude/playbooks/ .claude/rules/
-   .claude/sdlc.md .claude/trackers/ .aisdlc/config.json specs/ specs/briefs/`. Count the playbooks
-   against the number of router rows. **If any file is missing, this run failed** — say which files
-   are missing and why (a refused write, a tool error), and do not describe the setup as ready. A
-   router pointing at playbooks that do not exist is worse than no router: every task follows a
-   dangling reference.
+   .claude/sdlc.md .claude/trackers/ .aisdlc/config.json specs/ specs/briefs/`, then run
+   `"${CLAUDE_PLUGIN_ROOT}/bin/router-check"` from the installed plugin (resolve its directory
+   first if unset). Check named files and installed commands, not row counts. **Any refused write,
+   missing file or nonzero exit fails setup.** Report the exact path and cause, including each
+   `MISSING`, `UNKNOWN` or `NO-DEST` finding, even if an old file still exists.
 2. **Run the verification commands you recorded.** If one fails on a clean checkout, the profile is
    wrong or the repo is red — say which, and do not paper over it.
 3. **Check the budgets** — report the line count of every file you wrote against its limit.
 4. **Check the routing works.** State which single row a sample task from this repo would match. If
    two rows both plausibly match it, the wording is wrong: fix it now.
 
-Report the outcome as `COMPLETE` only when step 1 finds every file. Otherwise report `INCOMPLETE`
+Report the outcome as `COMPLETE` only when step 1 passes. Otherwise report `INCOMPLETE`
 with the exact list of what is missing and the one command the developer should run to finish it.
 
 ```
@@ -193,7 +189,7 @@ CLAUDE.md (<n> lines) · <n> playbooks · <n> rules files · .claude/sdlc.md · 
 <each command and its real result>
 
 ## Could not determine
-<every gap, with what to do about it — do not leave these implied>
+<all gaps and fixes; if verify is empty, say aisdlc add refuses verification tasks until it is set>
 
 ## Next
 1. Read CLAUDE.md and the playbooks. They are yours now; correct anything that reads wrong.
@@ -207,12 +203,18 @@ The first spec you drive by hand teaches you more about this setup than the firs
 
 ---
 
+## Phase 5: Offer Slop Guard [GATE]
+
+Only after `COMPLETE`, invoke `/sdlc:slopguard-setup` via `SlashCommand` (unavailable → read
+`${CLAUDE_PLUGIN_ROOT}/commands/slopguard-setup.md` and follow it verbatim), passing the Phase 1
+survey under `— PREVIOUS STEP (/sdlc:init) said —`. It installs nothing without a yes. `--yes` or
+headless → do not invoke it; add `/sdlc:slopguard-setup` to `## Next` instead.
+
+---
+
 ## Not to be confused with
 
 - **`/sdlc:spec`** — writes one spec. This command sets up the repo so specs can be executed.
-- **`/sdlc:update`** — re-syncs an *existing* setup with a newer plugin: descriptor operations,
-  profile fields, config keys. It never proposes a router. Run it after every plugin upgrade; run
-  this command again only when the repo's shape changed enough that the router itself is wrong.
-- **Editing `CLAUDE.md` by hand** — always fine, and expected. This command produces a starting
-  point calibrated to the repo; keeping it correct as the repo changes is ordinary maintenance. The
-  `task-router` skill covers how.
+- **`/sdlc:update`** — re-syncs an *existing* setup with a newer plugin (descriptors, profile fields,
+  config keys); never proposes a router. Rerun this command only when the router itself is wrong.
+- **Editing `CLAUDE.md` by hand** — expected: this command only produces the starting point (`task-router` skill).

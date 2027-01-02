@@ -39,6 +39,10 @@ equivalent, comment formatting}
 ### label-issue      {n} {label}
 ### unlabel-issue    {n} {label}
 ### assign-issue     {n} {user}
+### link-blocks      {blocker} {blocked}   records that {blocker} must close before {blocked}
+### list-blockers    {n} → numbers         open issues that must close before {n}
+### add-sub-issue    {parent} {child}      attaches {child} under {parent}
+### list-frontier    {label} → number, title, type   open, unblocked, unassigned issues carrying {label}
 ### get-pr           {n} → number, title, body, state, labels, assignees, author, headRefName, baseRefName, mergeable, reviews, comments, mergeCommit, url
 ### list-prs         {state} {label} → number, title, labels, url, headRefName, isDraft, createdAt, author
 ### search-prs       {query} {state} → number, title, url
@@ -48,8 +52,9 @@ equivalent, comment formatting}
 ### label-pr         {n} {label}
 ### unlabel-pr       {n} {label}
 ### assign-pr        {n} {user}
-### review-pr        {n} {approve|request-changes} {body-file}
-### merge-pr         {n} → squash
+### review-pr        {n} request-changes {body-file} → never accepts approve
+### check-merge      {n} {entry} → read-only four gates, return preview or first refusal
+### merge-pr         {n} {entry} → require four gates and native confirmation of repo, PR, base, head SHA and entry; recheck before approval + squash, otherwise refuse
 ### get-pr-diff      {n}
 ### get-pr-checks    {n} → name, state, link
 ### get-run-failed-logs {run-id}

@@ -1,0 +1,234 @@
+#!/usr/bin/env bash
+# One account, one native confirmation for this exact gated PR. Never read consent from stdin.
+set -uo pipefail
+
+stop() { printf '%s\n' "$1" >&2; exit 1; }
+usage() { stop 'usage: merge-gate github|local PR merge|autopilot|merge-buddy [--allow-merge] [--dry-run]'; }
+provider=${1:-} n=${2:-} entry=${3:-}
+preview=no pending='' lock='' tmp='' review_id='' merged=no
+[[ $n =~ ^[1-9][0-9]{0,9}$ ]] || usage
+shift 3 || usage
+case "$provider" in github|local) ;; *) usage ;; esac
+case "$entry:$#:${1:-}:${2:-}" in
+    merge:0::|autopilot:1:--allow-merge:) ;;
+    merge:1:--dry-run:|autopilot:2:--allow-merge:--dry-run|autopilot:1:--dry-run:|merge-buddy:1:--dry-run:|merge-buddy:0::)
+        preview=yes ;;
+    autopilot:0::) printf 'merge-ready: stopped without --allow-merge\n'; exit 0 ;;
+    *) usage ;;
+esac
+
+root=$(git rev-parse --show-toplevel) && cd "$root" || stop 'run from the project checkout'
+tracker=.aisdlc/tracker
+prs=$tracker/prs.jsonl
+case "$provider" in
+    github)
+        repo=$(gh repo view --json url --jq .url) || stop 'cannot identify GitHub repository'
+        [[ $repo =~ ^https://([a-zA-Z0-9.-]+)/([a-zA-Z0-9_.-]+)/([a-zA-Z0-9_.-]+)$ ]] || stop 'invalid GitHub repository'
+        host=${BASH_REMATCH[1]} owner=${BASH_REMATCH[2]} name=${BASH_REMATCH[3]}
+        api="repos/$owner/$name/pulls/$n" ;;
+    local) repo=$(pwd -P) || stop 'cannot identify local repository' ;;
+esac
+
+# Dismiss only the exact review created by THIS attempt, never an earlier/unrelated approval.
+# A journal survives ambiguous creation, failed dismissal and failed local squash. No retries
+# until an operator reconciles that journal with the host/tracker; never assume rollback.
+cleanup() {
+    local rc=$? dismissed
+    if [ "$merged" = no ] && [ -n "$review_id" ]; then
+        dismissed=$(gh api --hostname "$host" -X PUT "$api/reviews/$review_id/dismissals" \
+            -f message='Squash did not complete; withdrawing only this attempt approval.' 2>/dev/null) &&
+            jq -e --argjson id "$review_id" '.id == $id and .state == "DISMISSED"' <<< "$dismissed" >/dev/null &&
+            rm -f "$pending" || printf 'operator recovery required: approval %s may remain; inspect %s; do not retry\n' "$review_id" "$pending" >&2
+    fi
+    [ -z "$tmp" ] || rm -rf "$tmp"
+    [ -z "$lock" ] || rmdir "$lock"
+    exit "$rc"
+}
+trap cleanup EXIT
+
+# Bounded reads fail closed rather than treating a truncated connection as complete.
+github_pr() {
+    gh api --hostname "$host" graphql -f owner="$owner" -f name="$name" -F n="$n" -f query='
+    query($owner:String!, $name:String!, $n:Int!) {
+      repository(owner:$owner, name:$name) { pullRequest(number:$n) {
+        state isDraft headRefOid baseRefName mergeable author { login }
+        labels(first:100) { pageInfo { hasNextPage } nodes { name } }
+        comments(last:100) { pageInfo { hasPreviousPage } nodes { body } }
+        commits(last:1) { nodes { commit { oid statusCheckRollup { contexts(first:100) {
+          pageInfo { hasNextPage } nodes {
+            ... on CheckRun { name status conclusion isRequired(pullRequestNumber:$n) }
+            ... on StatusContext { context state isRequired(pullRequestNumber:$n) }
+          }
+        } } } } }
+      } }
+    }' | jq -ce 'select(.errors == null) | .data.repository.pullRequest |
+        select(.labels.pageInfo.hasNextPage == false) | .labels = [.labels.nodes[].name]'
+}
+local_pr() {
+    jq -sce --argjson n "$n" 'map(select(.number == $n)) | select(length == 1) | .[0] |
+        .state |= ascii_upcase' "$prs"
+}
+checks_for_head() {
+    if [ "$provider" = local ]; then
+        if [ -e "$tracker/checks/$n.json" ]; then cat "$tracker/checks/$n.json"; else printf '[]\n'; fi
+        return
+    fi
+    jq -ce '.headRefOid as $head | .commits.nodes[0].commit | select(.oid == $head) |
+        if has("statusCheckRollup") and .statusCheckRollup == null then [] else
+        .statusCheckRollup.contexts | select(.pageInfo.hasNextPage == false) |
+        [.nodes[] | {name:(.name // .context), required:.isRequired,
+           state:(.state // (if .status == "COMPLETED" then .conclusion else .status end))}]
+        end' <<< "$pr"
+}
+local_mergeable() (
+    local scratch objects
+    objects=$(git rev-parse --path-format=absolute --git-path objects) || exit 1
+    scratch=$(mktemp -d) || exit 1
+    trap 'rm -rf "$scratch"' EXIT
+    GIT_OBJECT_DIRECTORY="$scratch" GIT_ALTERNATE_OBJECT_DIRECTORIES="$objects" \
+        git merge-tree --write-tree "refs/heads/$base" "$head" >/dev/null
+)
+qa_verdict() {
+    local bodies
+    if [ "$provider" = github ]; then
+        bodies=$(jq -ce 'select(.comments.pageInfo.hasPreviousPage == false) |
+            .comments.nodes | select(type=="array") | select(all(.[]; (.body|type)=="string")) |
+            [.[].body]' <<< "$pr") || return 1
+    else
+        bodies=$(jq -Rs 'split("\n---\n")' "$tracker/prs/$n.comments.md") || return 1
+    fi
+    # Only a report at the start of a comment, with its own immediate verdict, counts.
+    # Local comments have one timestamp/author metadata line. Quotes, fences, examples,
+    # review verdicts and later stray verdict lines cannot override a real QA report.
+    jq -r --arg provider "$provider" '[.[] | split("\n") | map(rtrimstr("\r")) |
+        map(select(test("^[[:space:]]*$")|not)) |
+        if $provider=="local" then
+            select(.[0] // "" | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[^ ]+ @[^ ]+$")) | .[1:]
+        else . end |
+        select(.[0] // "" | test("^# QA report — [A-Za-z0-9][A-Za-z0-9._-]*$")) |
+        (.[1] // "") | if test("^Verdict: (PASS|GAPS)( \\([^()]*\\))?$") then split(" ")[1] else "" end] |
+        last // ""' <<< "$bodies"
+}
+gates() {
+    local labels checks failure qa
+    pr=$("${provider}_pr" 2>/dev/null) || stop "PR #$n not found or unreadable"
+    [ "$(jq -r '.state' <<< "$pr")" != MERGED ] || stop "PR #$n is already merged"
+    jq -e '.state == "OPEN" and .isDraft == false' <<< "$pr" >/dev/null || stop "PR #$n must be open and non-draft"
+    labels=$(jq -er '[.labels[] | select(. == "review" or . == "blocked" or . == "changes-requested" or . == "merge-ready")] | join(",")' <<< "$pr") || stop 'gate 1: labels unavailable'
+    [ "$labels" = merge-ready ] || stop "gate 1: label is ${labels:-absent} — not merge-ready"
+    checks=$(checks_for_head 2>/dev/null) || stop 'gate 2: required checks unavailable'
+    failure=$(jq -ers 'select(length == 1) | .[0] | select(type == "array") |
+        [.[] | select(.required != false) | select(.state != "SUCCESS" or (has("required") and .required != true)) |
+         "check \(.name // "unknown") is \(.state // "unknown")"] | .[0] // ""' <<< "$checks") || stop 'gate 2: invalid check data'
+    [ -z "$failure" ] || stop "gate 2: $failure"
+    base=$(jq -er '.baseRefName | select(type == "string" and length > 0)' <<< "$pr") || stop 'gate 3: missing base'
+    if [ "$provider" = local ]; then
+        branch=$(jq -er '.branch | select(type == "string" and length > 0)' <<< "$pr") || stop 'gate 3: missing branch'
+        git check-ref-format "refs/heads/$base" && git check-ref-format "refs/heads/$branch" || stop 'gate 3: invalid branch'
+        head=$(git rev-parse --verify "refs/heads/$branch^{commit}" 2>/dev/null) || stop 'gate 3: missing head'
+        local_mergeable 2>/dev/null || stop 'gate 3: head has conflicts — resolve before merging'
+    else
+        head=$(jq -er '.headRefOid' <<< "$pr") || stop 'gate 3: missing head'
+        case "$(jq -r '.mergeable' <<< "$pr")" in
+            MERGEABLE) ;;
+            CONFLICTING) stop 'gate 3: head has conflicts — resolve before merging' ;;
+            *) stop 'gate 3: mergeability unknown' ;;
+        esac
+    fi
+    [[ $head =~ ^[0-9a-f]{40}([0-9a-f]{24})?$ ]] || stop 'gate 3: invalid head'
+    qa=$(qa_verdict 2>/dev/null) || stop 'gate 4: QA comments unavailable or truncated'
+    case "$qa" in
+        PASS) ;;
+        GAPS) stop 'gate 4: QA verdict is GAPS — fix blocking findings first' ;;
+        *) stop 'gate 4: no QA verdict comment yet' ;;
+    esac
+    request=$(jq -cn --arg repo "$repo" --arg via "$entry" --argjson pr "$n" --arg base "$base" --arg head "$head" \
+        '{action:"approve+squash",repo:$repo,pr:$pr,base:$base,head:$head,via:$via}') || stop 'cannot build merge preview'
+}
+
+# The desktop, not the shell driving the command, collects the decision. Pass data as
+# one argument, never as markup or executable script. No terminal or model fallback.
+confirm() {
+    local prompt answer
+    [ -z "${AISDLC_HEADLESS:-}" ] || return 1
+    # Reject control characters, direction overrides and dialog escape sequences.
+    jq -e '[.repo,.base] | all(test("[[:cntrl:]\\\\\u202a-\u202e\u2066-\u2069]") | not)' <<< "$request" >/dev/null || return 1
+    printf -v prompt 'Approve and squash PR #%s?\n\nRepository: %s\nBase: %s\nHead: %s\nVia: %s' \
+        "$n" "$repo" "$base" "$head" "$entry"
+    case "$OSTYPE" in
+        linux*)
+            [ -x /usr/bin/zenity ] && [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ] || return 1
+            /usr/bin/zenity --question --no-markup --default-cancel --title='AI SDLC — confirm merge' \
+                --ok-label='Approve and squash' --cancel-label=Cancel --width=600 --text="$prompt" </dev/null ;;
+        darwin*)
+            [ -x /usr/bin/osascript ] || return 1
+            answer=$(/usr/bin/osascript - "$prompt" <<'APPLESCRIPT'
+on run argv
+    set choice to display dialog (item 1 of argv) with title "AI SDLC — confirm merge" buttons {"Cancel", "Approve and squash"} default button 1 cancel button 1
+    return button returned of choice
+end run
+APPLESCRIPT
+            ) && [ "$answer" = 'Approve and squash' ] ;;
+        *) return 1 ;;
+    esac
+}
+github_merge() {
+    local me author message="Operator authorized squash of $head." response
+    me=$(gh api --hostname "$host" user --jq .login) && [ -n "$me" ] || stop 'cannot identify reviewer'
+    author=$(jq -er '.author.login' <<< "$pr") || stop 'cannot identify author'
+    printf '%s\n' "$request" > "$pending" || stop 'cannot journal operator attempt'
+    if [ "$me" = "$author" ]; then
+        gh api --hostname "$host" -X POST "repos/$owner/$name/issues/$n/comments" -f body="Self-authored PR: $message" >/dev/null || stop "approval comment failed; inspect $pending"
+    else
+        response=$(gh api --hostname "$host" -X POST "$api/reviews" -f event=APPROVE -f commit_id="$head" -f body="$message") || stop "approval response unavailable; approval may remain; inspect $pending; do not retry"
+        review_id=$(jq -er '.id | select(type=="number" and .>0 and .==floor)' <<< "$response") || stop "approval ID unavailable; inspect $pending; do not retry"
+        jq -nc --argjson request "$request" --argjson id "$review_id" '{request:$request,review_id:$id}' > "$pending" || stop 'cannot journal approval ID'
+        jq -e --arg sha "$head" '.state == "APPROVED" and .commit_id == $sha' <<< "$response" >/dev/null || stop 'approval failed'
+    fi
+    gates
+    [ "$confirmed" = "$request" ] || stop 'PR changed after approval; inspect the review and confirm again'
+    response=$(gh api --hostname "$host" -X PUT "$api/merge" -f merge_method=squash -f sha="$head") &&
+        jq -e '.merged == true' <<< "$response" >/dev/null || stop "squash unconfirmed; only this attempt approval will be withdrawn; inspect $pending"
+    merged=yes
+    rm -f "$pending"
+    printf 'PR: #%s (%s/pull/%s)\n' "$n" "$repo" "$n"
+}
+local_merge() {
+    local title commit
+    [ "$(git symbolic-ref -q HEAD)" = "refs/heads/$base" ] && git diff --quiet && git diff --cached --quiet ||
+        stop 'check out the clean PR base before local merge'
+    git merge-base --is-ancestor "$head" HEAD
+    case $? in 0) stop 'head already included in base' ;; 1) ;; *) stop 'cannot compare head and base' ;; esac
+    title=$(jq -er '.title' <<< "$pr") || stop 'missing PR title'
+    printf '%s\n' "$request" > "$pending" || stop 'cannot journal operator attempt'
+    tmp=$(mktemp -d "$tracker/merge.XXXXXX") || stop 'cannot stage tracker update'
+    # Record approval and merged status together AFTER a successful squash: no leftover
+    # local approval on conflict/commit failure. Normal repository hooks still apply.
+    git merge --squash "$head" >/dev/null && git commit -m "$title (#$n)" >/dev/null && commit=$(git rev-parse HEAD) ||
+        stop "local squash failed; no approval recorded; inspect checkout and $pending before retrying"
+    jq -nc --argjson request "$request" --arg mc "$commit" '{request:$request,mergeCommit:$mc}' > "$pending" || stop "squashed as $commit; repair journal and tracker"
+    jq -c --argjson n "$n" --arg sha "$head" --arg mc "$commit" --arg now "$(date -u +%FT%TZ)" '
+        if .number == $n then .state="merged" | .mergeCommit=$mc |
+        .reviews += [{by:"operator",verdict:"approve",at:$now,commit_id:$sha}] else . end' "$prs" > "$tmp/prs" &&
+        mv "$tmp/prs" "$prs" || stop "squashed as $commit; repair tracker from $pending"
+    merged=yes
+    rm -f "$pending"
+    printf 'PR: #%s (local#%s)\n' "$n" "$n"
+}
+
+gates
+if [ "$preview" = yes ]; then printf '%s\n' "$request"; exit 0; fi
+
+git_dir=$(git rev-parse --absolute-git-dir) || stop 'cannot locate merge state'
+state_dir="$git_dir/aisdlc-merge"
+pending="$state_dir/$n.pending.json"
+umask 077
+mkdir -p "$state_dir" || stop 'cannot open merge state'
+mkdir "$state_dir/lock" 2>/dev/null || stop 'operator merge already running or stale lock; inspect before retrying'
+lock="$state_dir/lock"
+[ ! -e "$pending" ] || stop "operator recovery required: unresolved $pending; inspect before retrying"
+confirm || stop "No verified consent for PR #$n at $head. No approval or merge. Review and merge manually on the host."
+confirmed=$request
+gates
+[ "$confirmed" = "$request" ] || stop 'PR changed during confirmation; inspect it and confirm again'
+"${provider}_merge"

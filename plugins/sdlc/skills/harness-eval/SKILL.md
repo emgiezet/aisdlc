@@ -3,9 +3,11 @@ name: harness-eval
 description: >
   Measure and tune the AI SDLC harness so the pipeline delivers on a cheap model — run
   scenario × model evals against the sandbox fixture, then fix the failing instruction rather
-  than raising the model tier. Use when a task only works on the expensive model, when adding
-  or changing a playbook or rule, when per-PR cost is climbing, when the same failure shows up
-  in a second task or eval run, or when writing a new eval scenario.
+  than raising the model tier. Use when a task only works on the expensive model, when testing
+  a playbook or rule change across models, when cost per generated pull request is climbing,
+  when the same failure shows up in a second task or eval run, or when writing an eval scenario.
+  For sessions that load every convention or an oversized CLAUDE.md that needs splitting into
+  playbooks and rules, use task-router.
 ---
 
 # Harness Eval
@@ -30,8 +32,23 @@ Each run: fresh sandbox copy of `evals/fixtures/sandbox` in the temp dir → the
 approved spec → `aisdlc add` + `run --once` → assertions scored against the produced branch.
 `--keep` leaves the sandbox in place so you can read what the agent actually did.
 
-Acceptance bar for a harness change: **Sonnet passes every scenario, Haiku passes all but one.**
-Below that, the harness is not ready — not the model.
+Every cell is appended to `evals/harness/results.jsonl` (committed, append-only) with the
+`harness` digest of the instruction tree and the `inputs` digest of the scenario. The comparison
+uses the last gradeable result on a **different** harness with the same scenario, model, input
+digest and recorded runtime. `DELTA` shows the verdict change (`FAIL→PASS improved`,
+`PASS→FAIL REGRESSED`), `same harness` when only reruns match, `new` when no comparable result
+exists, or `—` when the current cell is ungradeable. A run with a missing or duplicated cell
+reports nothing.
+
+`Δ SECS` and `Δ COST` are signed current-minus-baseline differences. A cheaper or faster failure
+is still a regression. Unknown spend displays as `n/a`, not `$0`; historical zeros without
+recorded cost provenance are also unknown. Read the total with its known-cost count: `2/3` means
+the sum covers only two results, not the whole run.
+
+Acceptance bar for a harness change, counted over **graded** cells (the scorer reached a branch):
+**Sonnet passes every scenario, Haiku passes all but one.** An ungradeable cell (`ERROR`, `—`
+assertions: no task, no branch, pipeline not `done`) is never one of the allowed misses — fix
+it and rerun. Below that bar, the harness is not ready — not the model.
 
 ## Diagnosing a failure
 
@@ -67,15 +84,16 @@ Then measure; never assume the check helped:
 - A check that ships with the harness: re-run the same scenarios on the same model and compare.
 
 ```bash
-evals/harness/run.sh --model haiku; cp "${TMPDIR:-/tmp}/aisdlc-eval/results.tsv" /tmp/before.tsv
-# add the check, run the same command again, then compare scenario, model and verdict:
 evals/harness/run.sh --model haiku
-diff <(cut -f1-3 /tmp/before.tsv) <(cut -f1-3 "${TMPDIR:-/tmp}/aisdlc-eval/results.tsv")
+# Add the check, then rerun the same scenarios on the same model and runtime:
+evals/harness/run.sh --model haiku
 ```
 
-Every line of the diff is a verdict that changed. A change to `PASS` on the scenario that
-showed the failure is the fix. A change away from `PASS` anywhere else is a regression the
-check caused: repair the check, never delete the scenario.
+Read `DELTA` from the persisted `evals/harness/results.jsonl` comparison described above.
+`FAIL→PASS improved` on the failing scenario is evidence that the check helped; investigate
+any `PASS→FAIL REGRESSED` before accepting it. Repair the check, never delete the scenario.
+`new`, `same harness` and ungradeable cells do not establish an improvement. Changing scenario
+inputs creates a new comparison group, not proof that the original failure was repaired.
 
 Each scenario starts from a fresh sandbox, so this measures one change at a time. It does not
 measure how the harness holds up over a series of changes to one codebase.
@@ -125,6 +143,22 @@ breaks an existing test, a second stack, a spec whose UCs span both.
 
 Keep the fixture hermetic: no network, no `npm install`, no database. An eval that fails because
 a registry was unreachable teaches nothing about the harness.
+
+## Skill trigger sets
+
+`make eval-dry` checks the data offline. With `ANTHROPIC_API_KEY`, `make skill-triggers MODEL=haiku SKILL=task-router`
+pays for each example in the selected set. Claude Code sees the query in an empty project with
+only `Skill`. Compare calls to `should_trigger` once per case. A bare name that also belongs
+to a built-in is ambiguous unless the model explicitly calls the `sdlc:` skill too.
+
+| Expected | Called | Not called |
+|---|---|---|
+| Yes | TP: hit | FN: missed activation |
+| No | FP: unnecessary activation | TN: correct absence |
+
+Missing or interrupted observations are **unscorable**, never passes. JSONL keeps case IDs, skill
+names, labels, outcomes and comparison metadata (model, runtime, time and digests), not transcripts.
+Keep the `.manifest.json` companion for replay: partial, duplicate or mismatched runs fail.
 
 ## When a scenario legitimately cannot pass
 

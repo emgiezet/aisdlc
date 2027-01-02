@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# Read-only dispatch selection. Presence of model_roles, not its value, opts in.
+set -uo pipefail
+
+config=${1:-.aisdlc/config.json}
+if [ ! -e "$config" ]; then
+    printf '%s\n' inline
+    exit 0
+fi
+if ! jq -ser 'if length != 1 or (.[0] | type) != "object" then error("expected one config object")
+    elif (.[0] | has("model_roles")) then "sdlc-scribe" else "inline" end' "$config"; then
+    printf 'scribe-dispatch: cannot read config object: %s\n' "$config" >&2
+    exit 2
+fi

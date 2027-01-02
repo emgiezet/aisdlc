@@ -21,9 +21,10 @@ do not mention.
    implementation or its tests**, so their vocabulary does not anchor you.
 2. **Then read the diff.** `git diff <base>...HEAD --stat`, then the changed files.
 3. **Then read the tests** and map them to UC ids by name (`grep -rho 'UC-[0-9]\+'`).
-4. **Then run everything.** The CI verification matrix
-   (the `dense-testing` skill's `references/ci-matrix.md`, or the table in `.claude/sdlc.md`) for each touched stack. Report real
-   output; never infer that a suite passes.
+4. **Then run everything.** `Read` the caller's absolute `Matrix:` path: project verification
+   table or installed discovery guide for missing/stale rows. Never search the checkout for
+   skills. Missing or unreadable matrix → blocking `GAPS`; name the error in **Not verified**.
+   Run checks for each touched stack; report real output. Do not apply the guide's auto-fixes.
 5. **Then verify the UCs the tests do not cover.**
 
    **API and CLI UCs** — read `Verification map:` from `.claude/sdlc.md`. A path: follow its
@@ -48,7 +49,13 @@ do not mention.
 
 - A `UC-<n>` with no test carrying its id.
 - A test that carries a UC id but asserts something weaker than the UC's stated result.
-- A test asserting on a mock where the real effect was checkable.
+- A test asserting on a mock where its tier required the real effect: a UC marked `integration`
+  proved only with fakes, or an `e2e` UC proved without the deployed app. Mocked collaborators at
+  the `unit` tier are correct, not a gap.
+- An e2e or integration test re-asserting a rule a unit test already pins — `minor`; CI pays for
+  it on every run.
+- More new `e2e` tests than `e2e` rows in the spec, or new unit tests not outnumbering new
+  integration + e2e tests with no reason given — `major`: an inverted pyramid.
 - A negative UC (validation, permission, not-found) with only a happy-path test.
 - A skipped, deleted, or `.only(`-focused test anywhere in the diff — report as a blocking
   finding, always, with the file and line.
@@ -66,7 +73,7 @@ it must be readable in 30 seconds:
 
 ```markdown
 # QA report — <TICKET>
-**Verdict: PASS** | **Verdict: GAPS (<n> findings, <n> blocking)**
+Verdict: PASS | Verdict: GAPS (<n> findings, <n> blocking)
 
 ## UC coverage
 | UC | requirement | test | screenshot | verified |
@@ -78,6 +85,7 @@ it must be readable in 30 seconds:
 Covered: 6/8 UCs automated · 1 manual · 1 failing
 
 ## Test suites
+Tiers (new tests): unit 31 / integration 4 / e2e 1
 <exact commands run and their real results, including counts and skip counts>
 
 ## Findings
@@ -89,6 +97,8 @@ Covered: 6/8 UCs automated · 1 manual · 1 failing
 <anything you could not check, and why — never leave this implied>
 ```
 
-Rules for the report: state the verdict in the first line; `GAPS` if any finding is blocking
-or any UC is unverified. Quote file and line for every finding. Never propose a patch — the
-caller decides who fixes what. Never edit source or test files: your only write is the report.
+Rules for the report: the second line is the verdict, exactly `Verdict: PASS` or
+`Verdict: GAPS (…)` at the start of the line — no bold, never a bare `PASS` or `GAPS`. `GAPS`
+if any finding is blocking or any UC is unverified. Quote file and line for every finding.
+Never propose a patch — the caller decides who fixes what. Never edit source or test files:
+your only write is the report.

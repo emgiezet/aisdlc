@@ -59,6 +59,14 @@ see Prerequisites.
 `sed -i -E 's/^(labels: \[.*)\b{label}\b,? ?(.*\])/\1\2/; s/, \]/]/; s/\[ /[/' $I`
 ### assign-issue
 `sed -i -E 's/^assignees: \[(.*)\]/assignees: [\1, {user}]/; s/\[, /[/' $I`
+### link-blocks
+`I=.aisdlc/tracker/issues/{blocked}.md; grep -qx 'Blocked by: #{blocker}' $I || sed -i '0,/^## Comments$/s//Blocked by: #{blocker}\n\n## Comments/' $I` — the marker lands at the end of the body.
+### list-blockers
+`grep -oE '^Blocked by: #[0-9]+' $I | grep -oE '[0-9]+' | while read -r b; do grep -q '^state: open' ".aisdlc/tracker/issues/$b.md" 2>/dev/null && echo "$b"; done` — empty = takeable.
+### add-sub-issue
+`I=.aisdlc/tracker/issues/{child}.md; grep -qx 'Map: #{parent}' $I || sed -i '0,/^## Comments$/s//Map: #{parent}\n\n## Comments/' $I`
+### list-frontier
+`for f in .aisdlc/tracker/issues/*.md; do grep -q '^state: open' "$f" && grep -qE '^labels: .*\b{label}\b' "$f" && grep -q '^assignees: \[\]' "$f" || continue; t=$(grep -m1 '^labels:' "$f" | grep -oE 'decision:[a-z]+' | head -1); printf '%s\t%s\t%s\n' "$(basename "$f" .md)" "${t:-decision:task}" "$(grep -m1 '^title:' "$f" | cut -d' ' -f2-)"; done` — same TSV as github; the caller drops rows with **list-blockers**.
 ### get-pr
 `n={n}; rec=$(jq --argjson n $n -c 'select(.number==$n)' $P); bp=$(echo "$rec"|jq -r '.body_path // empty'); br=$(echo "$rec"|jq -r '.branch // empty'); base=$(echo "$rec"|jq -r '.baseRefName // empty'); body=$([ -n "$bp" ] && cat "$bp" 2>/dev/null); cf=.aisdlc/tracker/prs/$n.comments.md; comments=$(cat "$cf" 2>/dev/null); mb=$(git merge-base "$base" "$br") || exit 1; mt=$(git merge-tree "$mb" "$base" "$br") || exit 1; if printf '%s' "$mt" | grep -qF '<<<<<<<'; then mt=CONFLICTING; else mt=MERGEABLE; fi; echo "$rec" | jq -c --arg body "$body" --arg comments "$comments" --arg mt "$mt" '(.branch) as $br | . + {body:$body,comments:$comments,mergeable:$mt,headRefName:$br}'`
 ### list-prs
@@ -78,9 +86,11 @@ see Prerequisites.
 ### assign-pr
 `jq -c --argjson n {n} 'if .number==$n then .assignees=((.assignees//[])+["{user}"]|unique) else . end' $P > $P.tmp && mv $P.tmp $P`
 ### review-pr
-`jq -c --argjson n {n} --arg v '{verdict}' --arg u "${AISDLC_USER:-local-user}" --arg d "$now" 'if .number==$n then .reviews+=[{by:$u,verdict:$v,at:$d}]|.verdict=$v else . end' $P > $P.tmp && mv $P.tmp $P` then **comment-pr**.
+`request-changes` only: `jq -c --argjson n {n} --arg u "${AISDLC_USER:-local-user}" --arg d "$now" 'if .number==$n then .reviews+=[{by:$u,verdict:"request-changes",at:$d}]|.verdict="request-changes" else . end' $P > $P.tmp && mv $P.tmp $P` then **comment-pr**. Never approve separately.
+### check-merge
+`"${CLAUDE_PLUGIN_ROOT}/bin/merge-gate" local {n} {entry} --dry-run` — read-only; returns a preview or first refusal.
 ### merge-pr
-`b=$(jq -r 'select(.number=={n}).branch' $P); git merge --squash "$b" && git commit -m "$(jq -r 'select(.number=={n}).title' $P) (#{n})"; mc=$(git rev-parse HEAD); jq -c --argjson n {n} --arg mc "$mc" 'if .number==$n then .state="merged"|.mergeCommit=$mc else . end' $P > $P.tmp && mv $P.tmp $P`
+`"${CLAUDE_PLUGIN_ROOT}/bin/merge-gate" local {n} {entry}` — on the clean base, the operator confirms this PR and SHA in a system dialog. Record approval and merged status together after squash. Never automate the dialog or use a fallback write.
 ### get-pr-diff
 `br=$(jq -r 'select(.number=={n}).branch' $P); base=$(jq -r 'select(.number=={n}).baseRefName' $P); git diff "$base...$br"`
 ### get-pr-checks

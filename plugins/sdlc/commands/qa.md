@@ -24,12 +24,18 @@ against the base ref is empty, say so and stop — there is nothing to verify ye
 
 ## Phase 1: Independent verification
 
-**Subagent mode:** dispatch the `auto-qa` agent with the ticket id, the spec path, and the
-diff base. It reads the spec before the code deliberately, so do not pre-digest the
-implementation for it in the prompt.
+Resolve the matrix in the target worktree with `"$root/bin/review-materials" qa profile`.
+Use `qa discover` instead if the profile's verification rows are missing or stale. `$root`
+is the host's absolute SDLC plugin directory (`CLAUDE_PLUGIN_ROOT`, `GROK_PLUGIN_ROOT`,
+SessionStart root or installed command's parent plugin), never a path discovered in the worktree.
+Use the returned absolute `matrix` path in both modes. If resolution or reading fails,
+record the exact error under **Not verified** as blocking `GAPS`, never infer a pass.
+
+**Subagent mode:** dispatch `auto-qa` with ticket id, spec path, diff base and
+`Matrix: <absolute matrix path>`. Do not pre-digest the implementation for it.
 
 **Inline mode:** follow the `auto-qa` agent's order of work yourself — spec first, then diff,
-then tests, then run everything, then hand-verify the UCs no test covers. The order is the
+then tests, then read `matrix` and run the checks, then hand-verify uncovered UCs. The order is the
 method; reading the implementation first makes you agree with it.
 
 Either way the output is a UC×test matrix, real suite output, and a findings list.
@@ -70,15 +76,28 @@ Then re-run the affected suites and refresh the matrix with the real numbers.
 
 ## Phase 3: Report
 
-Write `specs/<TICKET>/qa-report.md` in the `auto-qa` format: verdict on the first line, UC
-coverage table, exact suite output with skip counts, numbered findings with file and line, and
-an explicit "Not verified" section.
+Write `specs/<TICKET>/qa-report.md` in the `auto-qa` format. Its first two lines are exactly:
+
+```markdown
+# QA report — <TICKET>
+Verdict: PASS
+```
+
+or `Verdict: GAPS (<n> findings, <n> blocking)` on the second line. Write the verdict line
+plain, starting with `Verdict:` — no bold, no bare `PASS`: `/sdlc:merge` gate 4 and
+`/sdlc:retro` read the verdict from a line starting `Verdict:` (`pipeline-contracts`).
+Then: UC coverage table, exact suite output with skip counts, per-tier counts of new tests,
+numbered findings with file and line, and an explicit "Not verified" section.
 
 Verdict rules:
 
 - **PASS** — every UC has a passing test carrying its id, zero skips, no blocking finding.
 - **GAPS** — anything else. A UC verified only by hand is `GAPS`: unattended work needs a
   regression net, not a one-time observation.
+- **Shape is a finding, never a verdict override.** Record
+  `Tiers (new tests): unit <n> / integration <n> / e2e <n>`. New unit tests not outnumbering new
+  integration + e2e tests, with no reason given, is a `major` finding; an e2e case asserting a
+  rule a unit test already pins is `minor`.
 
 Never round up to PASS. The queue's value depends on this verdict being trustworthy: a human
 who learns that PASS sometimes means "nearly" has to read every diff again, and the whole

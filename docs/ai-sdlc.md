@@ -26,7 +26,9 @@ Three consequences shape everything below:
 | Step | Who | Artefact |
 |------|-----|----------|
 | `/sdlc:brainstorm`, `/sdlc:discover`, `/sdlc:backlog` (optional) | human with an agent | `specs/briefs/*.md`, issues |
+| `/sdlc:chart <destination>` (optional, an effort larger than one session) | human with an agent, one decision per session | `specs/briefs/map-<slug>.md` + one tracker issue per open decision; `guard pre-write` blocks writes outside the specs and briefs dirs while the map is open |
 | `/sdlc:init` (once per repo) | agent proposes, human approves | `CLAUDE.md`, `.claude/playbooks/`, `.claude/rules/`, `.claude/sdlc.md`, `.claude/trackers/`, `.claude/browsers/` |
+| `/sdlc:slopguard-setup` (offered at the end of `init`) | agent proposes, human approves each install | `slop-guard` plugin enabled (project scope: `.claude/settings.json`), the stacks' pinned linters installed via `slopguard doctor --install`, optional `.slopguard.json` and adopted baseline linter configs |
 | `/sdlc:update` (after each plugin upgrade) | agent proposes, human approves | descriptor operations, `.claude/sdlc.md` fields and `.aisdlc/config.json` keys brought up to the installed version; drift in the router, playbooks and rules reported, never rewritten |
 | `/sdlc:spec <TICKET>` | agent drafts, human corrects | `specs/<TICKET>/spec.md`, `status: draft` |
 | `/sdlc:mockup <TICKET>` | agent builds, business reacts | `specs/<TICKET>/mockup/index.html` |
@@ -73,6 +75,20 @@ reads `CLAUDE.md` from the start directory and every directory above it. Codex r
 second repository's instruction files by default, and a file that did not load raises no
 error. The `task-router` skill has the table per host and the check to run, recorded with the
 host version because these rules change between releases.
+
+`/sdlc:init` and `/sdlc:update` run the installed plugin's read-only `bin/router-check`. A file
+row needs the named file in the project. An `/sdlc:` command needs that command in the plugin,
+regardless of arguments. The final `Anything else` row uses the root instructions and path-scoped
+rules without another playbook. `make templates TARGET=<dir>` from a harness checkout copies raw
+templates only: fill in the placeholder paths and write the rules yourself.
+
+Put the destination first: a backtick-quoted relative `.md` path or run `/sdlc:<name> <args>`.
+Command arguments and parenthesized explanatory examples are not extra destinations; two explicit
+destinations outside those notes produce `NO-DEST`. A blank, typo or prose-only last row also
+produces `NO-DEST`, not a fallback. Keep the final fallback label and destination as shipped in the
+template. For a manually translated router, end the final fallback explanation with
+`<!-- router-check: fallback -->` to declare the same root-instructions-and-path-scoped-rules
+semantics explicitly. A marker alone or on a non-final row is not a fallback.
 
 ### Tests are a net, and nets are judged by hole size
 
@@ -148,7 +164,37 @@ and continues — the gate is advisory when the tool is missing. Raise the thres
 function length.
 
 
+### Independent review passes
+
+`/sdlc:review <pr#>` runs one code reviewer unless you pass `--adversarial` or set
+`review-adversarial: true` in `.claude/sdlc.md`. Spec-only changes use the five spec lenses
+without launching either code pass.
+
+Each code pass starts a new `code-reviewer`. The second gets the PR worktree and base commit
+instead of the aggregate diff. It examines the commit history first. Both see the same CI and
+conflict signals, but the caller keeps the first pass's findings and verdict out of the second.
+The stricter verdict wins. Matching file and line collapse to one finding at the higher severity;
+only findings unique to the second pass carry `(adversarial)`. The report shows per-pass counts
+before the merged totals. After an autofix push the same process starts over at the new head.
+
+For each adversarial pass the reviewer needs the common ancestor of the PR head and the actual
+target branch, not the profile's default branch. The caller fetches that branch from `origin`
+for GitHub, or uses the local target branch for a file-backed tracker. If the branch is missing
+or the checkout lacks history, restore it before retrying. An unresolved base blocks review.
+
+The reviewer does not request persistent agent memory. Claude Code therefore has no reviewer
+memory to preload or extra editing tools to grant through that feature. Existing notes are not
+deleted. Project-wide memory settings and other agents are unchanged. This is not a filesystem
+sandbox: both passes still need the same checkout and shell access for verification.
+
+With both CLIs installed, run `node --test plugins/sdlc/tests/reviewer_memory_test.mjs` in
+the harness repository to inspect dispatches offline. It uses disposable homes and a loopback
+endpoint to check the inputs and tool lists, not to judge review quality.
+
 ### QA before humans
+
+When a queued review finishes, the local tracker records the recommendation in the lock-release
+comment. Releasing a lock is not permission to add a formal approval.
 
 `auto-qa` re-derives the use cases from the spec *before* reading the implementation. Reading the
 code first makes any reviewer — human or agent — agree with it. The verdict is the first line of
@@ -157,6 +203,48 @@ the PR body, so a reviewer knows in one second whether this branch deserves the 
 `GAPS` must mean gaps. The moment `PASS` sometimes means "nearly", reviewers go back to reading
 every diff and the pipeline's value collapses.
 
+### Review and QA materials
+
+Install the SDLC plugin outside the worktree being reviewed. No `skills/` directory or `Skill`
+tool is required in the consumer project. The command passes absolute paths, not copies of
+the rules. Both normal and adversarial reviewers read the installed `code-review` checklist,
+severity scale and verdict rule. A specs-only diff uses the five spec lenses directly, without
+a code reviewer. Only HTTP routes and REST/OpenAPI changes need `rest-api-design`; GraphQL
+schemas and resolvers need `graphql-api-design`. A mixed change uses both.
+
+Review and QA use the verification table in `.claude/sdlc.md`. For missing or stale rows they
+follow the installed `dense-testing/references/ci-matrix.md` discovery guide. To diagnose a
+consumer installation, run these from the target worktree with `root` set to the absolute
+directory of the active SDLC plugin. Use the host-provided `CLAUDE_PLUGIN_ROOT` or
+`GROK_PLUGIN_ROOT`, the SessionStart root, or the installed command's parent plugin directory;
+never find a plugin by searching the reviewed checkout. An unavailable root blocks review.
+
+```bash
+"$root/bin/review-materials" spec
+"$root/bin/review-materials" code profile             # ordinary code
+"$root/bin/review-materials" code discover rest graphql
+"$root/bin/review-materials" qa discover
+```
+
+The helper resolves installation-directory aliases and executable symlink chains to the physical
+plugin root, which must be outside the reviewed Git worktree. Required plugin materials and
+`.claude/sdlc.md` in `profile` mode must be readable, nonempty regular files: a symlinked file
+or parent directory is rejected, including a profile link whose target stays in the worktree.
+Use a real profile file, not a link; `discover` is for missing/stale verification rows, not a
+fallback that silently bypasses an unreadable or redirected profile.
+
+The output names the files to read; it is not proof that checks passed. If a required file
+cannot be read, review stops with `NEEDS HUMAN` rather than approving, and a missing QA
+matrix is a blocking `GAPS`. Check the reported path and repair or reinstall the plugin.
+Do not add replacement rules to the PR.
+
+The queue accepts review only with one final standalone `Verdict: APPROVED` line (followed
+only by optional `PR:`/`Issue:` chain markers). Missing, unknown, contradictory, quoted or
+non-final verdicts and any `NEEDS HUMAN` fail closed, keep the worktree and release the PR lock
+as `blocked; needs human`, with no synthetic review. A valid `CHANGES_REQUESTED` also fails
+and keeps the worktree, but is recorded as changes-requested, not blocked. Command wrappers
+preserve this distinction and never replace a blocked result with an earlier approval.
+
 ### Cheap models are the target
 
 If the pipeline only works on the most expensive model, the harness is carrying none of the weight.
@@ -164,7 +252,16 @@ If the pipeline only works on the most expensive model, the harness is carrying 
 is in a file you own: a router row that reads ambiguously, a rule that implies instead of stating,
 a UC with nothing observable to assert. Fixing those makes the expensive model better too.
 
-Acceptance bar for a harness change: Sonnet passes every scenario, Haiku passes all but one.
+Acceptance bar for a harness change: Sonnet passes every scenario, Haiku passes all but one,
+counted over graded cells. A cell that never reached the scorer (no task, no branch, pipeline not
+`done`) is reported as ungradeable and still fails the run, but never counts as an allowed miss.
+
+Every cell is appended to `evals/harness/results.jsonl`, tagged with a digest of the instruction
+tree (`plugins/sdlc/{commands,skills,agents,prompts,templates}` plus the sandbox fixture's
+`CLAUDE.md` and `.claude/`) and of the scenario's own files. The run table's `DELTA` column
+compares each cell with the last result for the same scenario and inputs on a different harness,
+so an instruction edit shows up as `FAIL→PASS improved` or `PASS→FAIL REGRESSED`. Commit the
+ledger lines with the instruction change they measure.
 
 **Measured baseline** — `go-endpoint` (3 use cases, Go, contract change) on Haiku:
 
@@ -190,6 +287,25 @@ turns) and this one ($0.59, 5.4 minutes, QA at 6 turns). Nothing about the model
 instructions did: the commands got an unmissable first-action file check instead of a gate buried
 mid-document, and the queue stopped inheriting whatever permission rules the developer happened to
 have. Both of those were wandering, and wandering is what agent work actually costs.
+
+### Skill activation is measured, not assumed
+
+`make eval-dry` checks data only. With `ANTHROPIC_API_KEY`, `make skill-triggers MODEL=haiku SKILL=task-router,harness-eval`
+runs each selected repository query in a disposable Claude Code session outside CI. **This costs
+money** ($0.25 budget per case by default; omit `SKILL` for all sets). Only assistant `Skill`
+calls count, not prose or file reads. Bare names and `sdlc:` names match once, except where
+the host advertises both (for example `code-review` and `sdlc:code-review`). In that case a
+bare call alone is `ambiguous_skill`, not a hit. Other prefixes stay distinct.
+Claude's built-ins are part of the runtime; extra external plugins or tools make
+the case unscorable. JSONL keeps case IDs, skill names, expected labels, outcomes, reasons, timestamps,
+model, runtime version and digests. Keep `<file>.manifest.json` next to `<file>`: before the
+first query it records the planned labels by set and the model, runtime version and digests.
+`evals/harness/skill-triggers.sh --classify <file>` rejects partial runs, repeated IDs and
+mismatched observations. A JSONL file alone cannot prove coverage.
+Exit 0 means all TP/TN, 1 means a miss, false activation or unscorable case, 2 means invalid input
+or setup. The script accepts `--budget <USD>`, `--timeout <seconds>` (default 120) and `--out <new-file>`.
+`node --test evals/harness/skill_triggers_host_test.mjs` checks the CLI adapter with a free loopback
+fixture, not the model's choices.
 
 ## Definition of done for a queued task
 
@@ -252,24 +368,48 @@ Phases that run natively (`scope-check`, `verify`) add no entry.
 ## Queue configuration
 
 The queue runner reads per-repo defaults from `.aisdlc/config.json`, written by `/sdlc:init`.
-All settings can also be overridden by environment variable or by a flag on `aisdlc add`.
-Precedence for every setting: CLI flag > `.aisdlc/config.json` > environment variable > built-in default.
+Where overrides exist, precedence is CLI flag > `.aisdlc/config.json` > environment variable > built-in default.
 
 | Setting | Config key | Env variable | Default | Notes |
 |---------|------------|--------------|---------|-------|
 | model | `model` | `AISDLC_MODEL` | `sonnet` | Any model name accepted by `claude --model` |
-| per-phase budget | `budget` | `AISDLC_BUDGET` | `5` | USD ceiling per phase; ignored when `billing=subscription` |
+| per-phase budget | `budget` | `AISDLC_BUDGET` | `5` | USD ceiling per phase, enforced by `claude` only; ignored when `billing=subscription` and on the `omp` runtime, which has no spend cap |
 | base ref | `base` | `AISDLC_BASE` | auto-detected | Branch or remote ref to branch from |
 | workers | `workers` | `AISDLC_WORKERS` | `3` | Parallel workers for `aisdlc run` |
 | label | `label` | `AISDLC_LABEL` | `ai-sdlc` | PR label applied by ship |
 | specs dir | `specs_dir` | `AISDLC_SPECS_DIR` | `specs` | Root for spec files |
+| verification commands | `verify` | — | *(required for the verify phase)* | A non-empty array of shell commands, e.g. `["make verify"]`. `add` checks the list before scoring or claiming; `verify` runs the current commands in order in the task worktree. |
 | billing | `billing` | `AISDLC_BILLING` | `api` | `api` or `subscription` — see below |
+| runtime | `runtime` | `AISDLC_RUNTIME` | `auto` | `auto` (omp if installed, else claude — resolved at `add` and stored on the task), `omp` or `claude`. No installed runtime → `add` refuses |
 | model roles | `model_roles` | — | *(absent)* | Maps `smol`/`default`/`slow` roles to model names; see below. Absent = today's behaviour |
 | pull label | `pull_label` | `AISDLC_PULL_LABEL` | `bug` | The approval label `aisdlc pull` selects on |
 | loop interval | `loop_interval` | `AISDLC_LOOP_INTERVAL` | `900` | Seconds between `aisdlc loop` ticks |
 | readiness min | `readiness_min` | — | `null` | Config-key only; absent or null disables add-time spec scoring. Set to an integer 0–100 to opt in; `aisdlc add` refuses specs that score below the threshold. Uses `model_roles.smol`. |
 | max open PRs | `max_open_prs` | `AISDLC_MAX_OPEN_PRS` | *(null — unlimited)* | Stop popping tasks when open PRs ≥ N; fail-closed on count error |
 | max run spend | `max_run_usd` | `AISDLC_MAX_RUN_USD` | *(null — unlimited)* | Stop popping tasks once run-wide API spend ≥ $X; all-subscription queues warn and ignore |
+
+`/sdlc:init` runs the installed `bin/verify-config --write .` after writing the profile.
+The helper derives `verify` from `.claude/sdlc.md`: prefer **One command that runs everything**;
+otherwise take each stack row's Lint → Types → Tests commands in order. Separate backticked
+commands in a cell become separate entries. Placeholders, `none`, `—`, blanks, HTML comments
+and parenthesized annotations (including alternative local commands) are ignored. Commands
+are read, never executed. No commands produces `[]` and a warning that admission is blocked.
+Init and update use `bin/verify-config` as their only config writer, including creation.
+`--defaults '<JSON>'` proposes only absent keys; omit `verify` because only the actual profile
+may supply it. `--write` applies the proposal after approval; without it the helper is read-only.
+An existing `verify` key contributes no proposal and retains its exact raw JSON value, including
+whitespace, quotes and escapes in `[]`, `null` or operator-supplied values. This holds when
+other defaults are missing and when `--stamp '<version>'` changes the harness version.
+The writer splices only absent members and the top-level version value, never serializes the
+existing object; other operator settings stay untouched. `/sdlc:update --check` never writes.
+Phase 7 stamps only after every planned change and required authentication/label operation
+succeeds; failures, refused writes and deferred changes leave the previous version recorded.
+
+`add` normalizes comma- and whitespace-separated phase lists once before admission and
+snapshotting; tabs and newlines work too. An explicit empty list, or one emptied by `--no-pr`,
+is refused. `--no-pr` removes ship and review, not scope-check or verify. Invalid verification
+configuration exits **78** before claims, readiness scoring or queue writes. `pull` stops on
+78 rather than retrying another issue; the fleet loop operator must fix the config.
 
 ### Run-admission caps
 
@@ -300,6 +440,10 @@ still a hard failure regardless of billing mode. That guard is what prevents a s
 being reported as a successful PR; billing mode has no bearing on whether Claude ran.
 A companion guard runs after `implement`: if the phase exits cleanly but the branch diff is empty
 (excluding `specs/<TICKET>/` and agent-config paths), the runner fails immediately with `phase 'implement' failed — it changed no file; see implement.json for why` and does not run later phases.
+A third guard runs after **every** phase: HEAD must still be on the task branch
+(`ai/<TICKET>-<id>`). An agent that ran `git checkout -b` or detached HEAD committed work that
+verify, ship and review never read, so the task fails with `phase '<phase>' moved the worktree
+off the task branch <branch> onto <where> — …` and keeps the worktree exactly as the agent left it.
 
 ### model_roles
 
@@ -326,6 +470,22 @@ the parsing — and keep every mutation and every gate in the calling session. T
 comes from its frontmatter, so what `model_roles` controls there is only whether the dispatch
 happens at all. `followup` deliberately does not delegate: its single comment read is smaller than
 the dispatch that would carry it.
+
+`make validate` requires `plugins/sdlc/agents/sdlc-scribe.md` beside the other two agents.
+Both session-start banners list it as a read-only collector that runs only when `model_roles` is set.
+
+`merge-buddy` uses the plugin's read-only `bin/scribe-dispatch` selector: the presence of the
+`model_roles` key selects the collector; its absence selects inline reads. Missing config also
+selects inline reads, while malformed config stops collection. This changes neither the fields
+collected nor the caller's four merge gates.
+
+Run `node --test plugins/sdlc/tests/merge_buddy_dispatch_test.mjs` for a free, opt-in host check
+(requires the real `claude` CLI, Node, Bash, jq and git). A loopback synthetic controller invokes
+the installed command with and without `model_roles`, executes the descriptor reads against a
+disposable local tracker and compares project contents before and after. It checks real tool
+transport and dispatch selection, not model attention, gate judgement or instruction following.
+The host check uses the descriptor's `check-merge` reads when available, retaining `get-pr`
+compatibility for older descriptors.
 
 ```json
 {"model": "sonnet", "model_roles": {"smol": "haiku", "slow": "opus"}}
@@ -446,16 +606,19 @@ causes across the entire workflow.
 
 | Symptom | Real cause | Fix |
 |---------|-----------|-----|
+| `add` or `pull` refuses the `verify` configuration | Missing or empty array, or a blank or non-string entry | Set `verify` in `.aisdlc/config.json` to your project's checks. `/sdlc:update` proposes a missing key but preserves existing values. Neither `--force` nor `--no-pr` bypasses this check. |
 | PRs look fine, reviewers keep finding gaps | Specs describe intent, not observable results | `spec-authoring`: rewrite UCs so a test can read the result |
 | Agents drift into unrelated code | `Out:` scope is thin | Name the adjacent modules explicitly |
 | The same mistake in every task | Harness defect, not a model defect | Hand it to a tool: a `verify` command, a lint rule or an eval assertion, then re-run the same scenarios (`harness-eval`, "From a repeated failure to a check"). An instruction line only when no tool can see it |
 | Green suite, low trust | Density floors not applied, or tests assert on mocks | `dense-testing` |
 | Only works on the top model | Instructions rely on inference | `harness-eval`: commands over intentions, examples over descriptions |
-| Cost per PR climbing | Specs too large; whole-repo context per task | Split specs; check the router loads one playbook |
+| Cost per PR climbing | Specs too large, or a model tier the work does not need | Split specs; `harness-eval`: compare models on the same scenarios before tuning |
+| Every task pays for conventions it does not use | One root file loaded whole for every task | `task-router`: move conventions into playbooks and path-scoped rules |
 | Review queue growing faster than merges | Generation outran review capacity | Queue fewer, larger-value tasks — throughput is merges, not PRs |
 | `BLOCKED` on the same ambiguity repeatedly | The spec template is missing a section your domain needs | Extend the template, not the individual spec |
 | Task status `refused` with `depends-on not met: <TOKEN>` | Dependent slice queued or run before its prerequisite merged | Wait for the prerequisite to merge; its `verify-report.md` must show `PASS` in the base tree |
 | PR record missing after ship or clean | Worktree local tracker `.aisdlc/tracker` not linked to repo canonical | Automatic repo tracker symlinking ensures worktree records land at repo root |
+| Task `failed`: `moved the worktree off the task branch` | The agent created or switched to its own branch inside the runner's worktree | Its commits sit on the branch named in the error, in the kept worktree; `aisdlc retry <id>` reruns on the task branch |
 
 **Limitation — dependencies outside the pipeline:** if a prerequisite was implemented without
 going through this pipeline it has no `verify-report.md`. Remove the `depends-on:` field from
@@ -470,28 +633,58 @@ Not a temporary list — these are the parts where being accountable is the job:
 - Deciding a test that contradicts the spec means the test is wrong, or the spec is.
 - Hard-to-reverse calls: schema shape, contract breaks, IAM, anything touching money or PII.
 - Applying infrastructure. Agents produce the plan; a person runs the apply.
-- Merging. `/sdlc:merge` checks the gates and squash-merges, but only when a person runs it; the
-  queue never does. A `merge-ready` label is a recommendation, not a decision.
+- Merging. Automated `APPROVED` is a comment and `merge-ready` is a recommendation.
+  You confirm the exact revision with your existing account. The queue never merges.
 - Evidence. Nothing a synthetic panel says, and nothing tagged `[ASSUMPTION]`, counts as evidence
   in a brief; only a person can gather what does.
 
+### Confirming a merge
+
+Run `/sdlc:update` on existing projects to refresh `review-pr`, `check-merge` and `merge-pr`
+together. Use your normal checkout and signed-in account. No separate user, signing key or
+system configuration is required.
+
+1. Run `/sdlc:merge 42` or `/sdlc:autopilot 42 --allow-merge`. Without the flag, autopilot
+   stops at `merge-ready`. `--dry-run` and `/sdlc:merge-buddy` never prompt or write.
+2. The helper checks the label, required CI, conflicts and latest QA report in order. Review
+   the repository, PR number, base, full head SHA and entry point in the system dialog.
+   Choose **Approve and squash** only if they match what you reviewed. **Cancel** is the default.
+   A chat reply, a PR comment or a flag cannot answer the dialog.
+3. The helper repeats the checks before writing. A changed request needs fresh confirmation.
+   GitHub approval and squash target the confirmed SHA. For your own PR, the helper posts a
+   comment instead of approving your own work. Branch protection still applies. For the local
+   tracker, check out a clean base first; approval is recorded only after the commit succeeds.
+   Local conflict checks need Git with `merge-tree --write-tree`.
+
+The confirmation runs on the machine executing the command: Zenity at `/usr/bin/zenity` on
+Linux or the system dialog through `/usr/bin/osascript` on macOS. If the dialog is unavailable,
+the session is headless, or you cancel, the helper stops before approval. Review and merge
+manually on the host instead. Use a trusted desktop and plugin installation. This check is for
+the SDLC workflow; it does not isolate other programs with access to your desktop or credentials.
+
+**Recovery:** The helper serializes attempts in `$(git rev-parse --absolute-git-dir)/aisdlc-merge/`.
+If the squash fails, it tries to dismiss only the approval it just created. If the result is
+uncertain, inspect `<pr>.pending.json`, the actual review and merge status, and, for local
+merges, the index and tracker. Reconcile any incomplete operation before removing its journal
+or a stale `lock` directory. Do not retry blindly or dismiss unrelated approvals.
+
 ## Host support
 
-The harness runs on Claude Code, Codex, Grok, and omp. The queue runner is Claude-only.
+The harness runs on Claude Code, Codex, Grok, and omp. The queue runner runs on omp or Claude Code.
 
 | Capability | Claude Code | Codex | Grok | omp |
 |------------|-------------|-------|------|-----|
 | Knowledge skills (`npx skills`) | ✓ | ✓ | ✓ | ✓ |
 | Full plugin (marketplace install) | ✓ | ✓ | ✓ | ✓ |
 | Interactive commands (`init`, `spec`, `mockup`, `implement`, `qa`, `ship`, `review`, …) | `/sdlc:<name>` | `$<name>` | `/<name>` | `/sdlc:<name>` |
-| Unattended queue (`aisdlc run`) | ✓ | — | — | — |
+| Unattended queue (`aisdlc run`) | ✓ | — | — | ✓ |
 | `Stop` hook (test-deletion guard) | blocking | blocking | advisory (exit 0, stderr) | — |
 | `PreToolUse` hooks (force-push guard, secrets) | blocking | blocking | blocking | extension adapter |
-| Model roles (`model_roles`) | queue phases + `sdlc-scribe` delegation | — | — | `sdlc-scribe` delegation; optional `@role` aliases |
+| Model roles (`model_roles`) | queue phases + `sdlc-scribe` delegation | — | — | queue phases + `sdlc-scribe` delegation; optional `@role` aliases |
 
 On omp, hook enforcement arrives through an extension module (`plugins/<name>/extensions/omp.mjs`, declared via `package.json` → `omp.extensions`) that translates omp's `tool_call` events into calls to the same bash policies Claude and Grok use. Without that adapter the plugin installs as documentation with zero enforcement — omp has no `hooks/hooks.json` surface.
 
-Where `model_roles` is configured, `close-fixed`, `merge-buddy` and `changelog` hand their collection step to the `sdlc-scribe` agent — which needs a host that runs subagents, so Claude Code and omp only. Claude Code resolves that agent's model from its frontmatter; omp additionally resolves `@role` aliases through the optional `modelRoles` mapping in `.omp/config.yml` (see `plugins/sdlc/templates/omp/config.yml` for a copy-and-edit example). Codex and Grok expose no subagent model surface, so the delegation never fires there and the collection runs inline; the phase mapping reaches only the queue, which is Claude-only regardless.
+Where `model_roles` is configured, `close-fixed`, `merge-buddy` and `changelog` delegate collection to `sdlc-scribe` on Claude Code and omp, and run inline on Codex and Grok. Claude Code resolves the agent's model from its frontmatter; omp additionally resolves `@role` aliases through `modelRoles` in `.omp/config.yml` (see `plugins/sdlc/templates/omp/config.yml`). The queue's phase mapping works on both supported runtimes.
 
 `/sdlc:init` writes both `CLAUDE.md` and `AGENTS.md` into the target repository. `AGENTS.md`
 is the Codex entry point: it points Codex agents at the same three-tier instruction hierarchy
@@ -503,9 +696,9 @@ file it skipped: check what a session loaded with the `task-router` skill.
 
 ## Credentials for the queue runner
 
-`aisdlc run` shells out to `claude -p` — or `omp -p --mode json` for tasks queued with
-`--runtime omp`, which loads this plugin through `--plugin-dir` — and sets no credentials
-of its own: whatever authenticates that CLI authenticates the queue.
+`aisdlc run` shells out to `claude -p` — or `omp -p --mode json` for tasks whose runtime is
+`omp` (the `auto` default when omp is installed), which loads this plugin through `--plugin-dir`
+— and sets no credentials of its own: whatever authenticates that CLI authenticates the queue.
 
 The queue loads Slop Guard for guarded model phases. Without an override,
 Claude phases preserve an enabled marketplace installation and its plugin data;
