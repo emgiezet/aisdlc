@@ -29,11 +29,23 @@ while [ $# -gt 0 ]; do
         --plugin-dir) plugin_dirs+=("$2"); shift 2 ;;
         --model) model="$2"; shift 2 ;;
         --session-dir) session_dir="$2"; shift 2 ;;
-        --mode|--approval-mode|--config|--cwd|--max-time) shift 2 ;;
+        --config) model="$(jq -r '.modelRoles.default' "$2")"; shift 2 ;;
+        --mode|--approval-mode|--extension|--models|--cwd|--max-time) shift 2 ;;
         -*) shift ;;
         *) prompt="$1"; shift ;;
     esac
 done
+
+# Simulate observations from the queue extension, not the requested --model.
+case "${AISDLC_OMP_PHASE:-}" in
+    implement)
+        printf '%s\n' "${AISDLC_STUB_AUTHORS-\"anthropic/claude-sonnet-5-6\"}" > "$AISDLC_OMP_DIR/implement.models.jsonl" ;;
+    review)
+        if [ "${AISDLC_STUB_RECEIPT:-yes}" = yes ]; then
+            jq -cn --arg model "${AISDLC_STUB_REVIEWER:-$model}" \
+                '{model:$model,agent:"code-reviewer",approved:true}' >> "$AISDLC_OMP_DIR/review.models.jsonl"
+        fi ;;
+esac
 
 # policyedit: the phase rewrites the policy layer the runner put in the worktree. omp has no
 # path-scoped deny for .claude/, so the runner has to notice this itself.
@@ -69,7 +81,8 @@ jq -c -n --arg asked "$asked" --arg model "$model" --argjson r "$res" '
       {type: "agent_end", isTerminal: true, yielded: true,
        messages: [
          {role: "user", content: [{type: "text", text: $asked}]},
-         {role: "assistant", content: [{type: "text", text: ($r.result // "")}],
+         {role: "assistant", provider: ($model | split("/")[0]), model: ($model | split("/")[1]),
+          content: [{type: "text", text: ($r.result // "")}],
           stopReason: (if $r.is_error then "error" else "stop" end)}]}'
 if [ -n "${session_dir:-}" ]; then
     mkdir -p "$session_dir"

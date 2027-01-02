@@ -298,6 +298,9 @@ Phase lists accept commas and whitespace (including tabs and newlines); empty li
 [Review and QA materials](docs/ai-sdlc.md#review-and-qa-materials) come from the installed plugin,
 not a `skills/` copy in the PR. Missing rules or an invalid review outcome block approval and
 keep the worktree. Only an explicit final `Verdict: APPROVED` passes the queue's review gate.
+On `--runtime omp`, [cross-model review](docs/ai-sdlc.md#cross-model-review-in-the-omp-queue)
+also requires a reviewer outside every model family that helped implement the change.
+The queue limits fallbacks to independent models for that review only.
 
 ### 🤖 Queueable commands
 
