@@ -20,8 +20,6 @@ and filters only when explicitly passed; omitting it returns tasks from all repo
 Read `.claude/sdlc.md` for the **Tracker descriptor**. Execute tracker operations through
 the descriptor file; never substitute bare CLI calls.
 
----
-
 ## Phase 0: Archive mode [runs only when `--archive` is present]
 
 **Skip entirely when `--archive` is absent.** When present, run before Phase 1 and replace it.
@@ -92,8 +90,6 @@ jq -r 'select((.status == "done" or .status == "failed") and .updated >= "<since
 
 If zero tasks remain, print `no finished runs since <date>` and stop. (UC-6)
 
----
-
 ## Phase 2: Classify [UC-1]
 
 Apply these rules top-to-bottom to every filtered task; first match wins.
@@ -121,8 +117,6 @@ If the tracker is `none`, `local` with missing `prs.jsonl`, or any call fails: m
 
 Print: `ID | class`. One row per task.
 
----
-
 ## Phase 3: Cause ranking [UC-2]
 
 Sum `cost_usd` and wall-clock seconds (`updated − created`) per class. Tasks billed under
@@ -147,31 +141,40 @@ Harness file per class (from `harness-eval` § "Diagnosing a failure"):
 | `failed` | `task-router` |
 | `clean` | — |
 
----
-
 ## Phase 4: Metrics [UC-3]
 
-Compute from `task.json` files only. Read `BLOCKED.md` for the top-three blocked tasks; the
+Compute from `task.json` files and, for `PRs labelled blocked`, **get-pr** on each non-null
+`pr_url` (reuse the Phase 2 result). Print the four groups in this order and never add a number
+from one group to another. Read `BLOCKED.md` for the top-three blocked tasks; the
 cause is its `**Stopped at:**` line — the first line is always the `# BLOCKED — <TICKET>` heading
 (archive: `<path>/spec/BLOCKED.md` from Phase 0 step 6; live: `grep -m1 '^\*\*Stopped at:\*\*' specs/<ticket>/BLOCKED.md`).
 
 ```
-$ per merged PR:    <sum cost_usd over merged done tasks with non-null cost> ÷ their count
-                    archive: "merged" = Phase 0 step 7 result; live: done with pr_url non-null
-                    (print "n/a" when no merged tasks have non-null cost_usd)
-First-pass PASS %:  <clean count> / <total finished> × 100
-BLOCKED rate %:     <blocked count> / <total finished> × 100
-  Top causes:       <`**Stopped at:**` line of BLOCKED.md for the 3 highest-cost blocked tasks>
-Generated / merged: <total finished> / <merged count (archive: verified; live: pr_url non-null)>
+Agent time and cost
+  $ per merged PR:      <sum cost_usd over merged done tasks with non-null cost> ÷ their count
+                        archive: "merged" = Phase 0 step 7 result; live: done with pr_url non-null
+                        (print "n/a" when no merged tasks have non-null cost_usd)
+  Agent minutes:        <sum over .phase_log[] of (.ended|fromdateiso8601) − (.started|fromdateiso8601)> ÷ 60
+                        (print "n/a" when no finished task has a .phase_log entry)
+Human attention (counted events; minutes are not recorded, never estimate them)
+  BLOCKED rate %:       <blocked count> / <total finished> × 100
+    Top causes:         <`**Stopped at:**` line of BLOCKED.md for the 3 highest-cost blocked tasks>
+  Retries:              <sum of (attempts − 1) over finished tasks with attempts > 1>
+  PRs labelled blocked: <finished tasks whose PR has the label `blocked`> ("n/a" when no PR could be read)
+  Minutes:              n/a (not measured)
+Defects and recovery
+  First-pass PASS %:    <clean count> / <total finished> × 100
+  Defect classes:       gaps <count> · review-loop <count> · failed <count>
+  Recovered by retry:   <done tasks with attempts > 1> of <finished tasks with attempts > 1>
+User effect (merged work only; the pipeline records nothing after the merge)
+  Generated / merged:   <total finished> / <merged count (archive: verified; live: pr_url non-null)>
 ```
 
 In live mode, if the tracker is `local` or unreachable, print `n/a` for the merge denominator and the
 review-loop count, and add one line:
 `merge ratio and review-loop count unavailable — tracker is local or unreachable`. (UC-4)
 
-Report is ≤ 60 lines total across Phases 2–4.
-
----
+Report is ≤ 100 lines total across Phases 2–4.
 
 ## Phase 5: Issue handoff [UC-5]
 
@@ -194,6 +197,7 @@ Cause: <class>
 Evidence: tasks <id1> <id2> … · total $<cost> · <count> runs
 Symptom: <matching row text from harness-eval § "Diagnosing a failure">
 Harness file: <file>
+Check: <count ≥ 2: the row that fits in harness-eval § "From a repeated failure to a check"; count 1: "none: first occurrence">
 ```
 
 End the retro report with the chain marker exactly:
@@ -201,8 +205,6 @@ End the retro report with the chain marker exactly:
 ```
 Issue: #<n> (<url>)
 ```
-
----
 
 ## Not to be confused with
 

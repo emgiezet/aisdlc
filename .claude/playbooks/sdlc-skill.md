@@ -12,7 +12,7 @@ Load the `task-router` skill (one rule, one file) and `harness-eval` (how a trig
    - line 1 `---`; `name:`; `description: >` with a literal "Use when" sentence (CI greps it)
    - one `#` title, a 2–3 sentence framing paragraph naming the failure mode, then `##` only
    - tables over prose, imperative voice, closing `## Non-negotiable` and `## Review checklist`
-   - 85–140 lines; depth goes in `references/*.md` (no frontmatter), linked by relative path
+   - 85–150 lines; depth goes in `references/*.md` (no frontmatter), linked by relative path
 3. **Point at neighbours instead of restating them** — a `## What this skill is not` section or
    one line naming the skill that owns the adjacent rule (severity → `code-review`).
 4. **Quote the repo, not memory.** A number or path the skill cites (a default in `bin/aisdlc`,

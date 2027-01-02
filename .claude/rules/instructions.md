@@ -37,7 +37,7 @@ These are read by a cheap model running unattended in a repository nobody here h
 | `templates/playbooks/*.md` | 70 lines |
 | `templates/{trackers,browsers,verify}/*.md` | 120 lines |
 | `templates/CLAUDE.md` | 90 lines |
-| `skills/*/SKILL.md` | no hard gate; house range 85–141 lines |
+| `skills/*/SKILL.md` | no hard gate; house range 85–150 lines |
 
 ## Verification
 

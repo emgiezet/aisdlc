@@ -54,7 +54,7 @@ Out:
 - Read-only except for the one optional issue; never edits `task.json` or any harness file.
 - Numbers come from `jq` over the JSON files, never from reading logs into the model's context —
   logs are consulted only for the top three `BLOCKED.md` reasons.
-- Report ≤ 60 lines.
+- Report ≤ 100 lines.
 - `make validate`, `make eval-dry` stay green.
 
 ## Open questions

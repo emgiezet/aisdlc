@@ -4,8 +4,8 @@ description: >
   Measure and tune the AI SDLC harness so the pipeline delivers on a cheap model — run
   scenario × model evals against the sandbox fixture, then fix the failing instruction rather
   than raising the model tier. Use when a task only works on the expensive model, when adding
-  or changing a playbook or rule, when per-PR cost is climbing, or when writing a new eval
-  scenario.
+  or changing a playbook or rule, when per-PR cost is climbing, when the same failure shows up
+  in a second task or eval run, or when writing a new eval scenario.
 ---
 
 # Harness Eval
@@ -47,6 +47,38 @@ Work down this list. The answer is almost always in the first three.
 | Overstepped into unrelated code | The spec's `Out:` scope is thin |
 | Ran out of budget mid-run | Too many UCs for one task — split the spec, do not raise the cap |
 | Passes on Opus, fails on Haiku | The instruction relies on inference. Replace prose with a command, a table, or an example |
+
+## From a repeated failure to a check
+
+A failure seen once gets its fix from the table above. The same failure in a second task or a
+second eval run means the instruction did not hold, and one more sentence will not hold
+either. Hand it to a tool, in the first mechanism that can detect it:
+
+| The failure shows in | Put the check in |
+|----------------------|------------------|
+| A command's exit code | `verify` in `.aisdlc/config.json`: the queue runs it on the final commit, before ship |
+| A lint or static-analysis finding | The project's linter config. Where slop-guard is installed, its `.slopguard/` project extension, never a second guard |
+| The diff an eval run produces | The scenario's `assert`: `diff_absent`, `diff_contains`, `commands` |
+| Nothing a tool can see | An instruction line, written as the next section describes |
+
+Then measure; never assume the check helped:
+
+- A check that lives in one project: compare that cause's count in the next `/sdlc:retro`.
+- A check that ships with the harness: re-run the same scenarios on the same model and compare.
+
+```bash
+evals/harness/run.sh --model haiku; cp "${TMPDIR:-/tmp}/aisdlc-eval/results.tsv" /tmp/before.tsv
+# add the check, run the same command again, then compare scenario, model and verdict:
+evals/harness/run.sh --model haiku
+diff <(cut -f1-3 /tmp/before.tsv) <(cut -f1-3 "${TMPDIR:-/tmp}/aisdlc-eval/results.tsv")
+```
+
+Every line of the diff is a verdict that changed. A change to `PASS` on the scenario that
+showed the failure is the fix. A change away from `PASS` anywhere else is a regression the
+check caused: repair the check, never delete the scenario.
+
+Each scenario starts from a fresh sandbox, so this measures one change at a time. It does not
+measure how the harness holds up over a series of changes to one codebase.
 
 ## Writing for the weakest model
 
