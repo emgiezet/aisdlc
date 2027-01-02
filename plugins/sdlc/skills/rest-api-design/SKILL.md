@@ -96,7 +96,7 @@ breaking change.
 |---|---|---|---|
 | `GET`, `HEAD` | yes | yes | repeat as sent |
 | `PUT`, `DELETE` | no | yes | repeat as sent; a `404` to the repeated `DELETE` means the resource is already gone |
-| `POST`, `PATCH` | no | no | never blind — replay with the same `Idempotency-Key`, or read the state first |
+| `POST`, `PATCH` | no | no | replay under the API's deduplication contract with the original request's `Idempotency-Key`; otherwise reconcile that operation |
 
 A `GET` that mutates state is a defect, not an optimisation — caches, prefetchers and retries all
 assume otherwise. A `POST` that moves money, provisions a resource or sends a message accepts an
@@ -104,10 +104,12 @@ assume otherwise. A `POST` that moves money, provisions a resource or sends a me
 replay instead of acting twice.
 
 A timeout is an unknown outcome, not a failure: the server may have applied the request and lost
-only the response. Replay with the same key and the stored response comes back. Without a key,
-first read the state the call would have changed. Changed: it succeeded, stop. Unchanged: repeat
-it once — with a key where the API takes one, since the first attempt may still be in flight.
-Unreadable: stop and report; never resend on a guess.
+only the response. Replay only with the same `Idempotency-Key` sent on the original request,
+under the API's deduplication contract; adding a key only on the retry cannot deduplicate it.
+Without that protection, use an authoritative status check correlated to the original operation.
+Confirmed success: stop. Retry only after it confirms the original operation was not applied and
+cannot still commit. A state change counts as success only if correlated to that operation;
+unchanged state can hide an in-flight request. Pending, unreadable or uncertain: stop and report.
 
 ## Evolution
 
@@ -142,5 +144,5 @@ on the old operation and `deprecated: true` in the contract.
 - [ ] Collection is paginated, bounded, `400` above the maximum, empty page is `200 []`
 - [ ] Sort and filter fields come from a closed allow-list
 - [ ] Mutating verb is not `GET`; a money-moving `POST` takes an `Idempotency-Key`
-- [ ] After a lost response a caller can replay a `POST`/`PATCH` by key or read its outcome back
+- [ ] Timeout recovery reuses the original key or confirms the original operation did not and cannot commit
 - [ ] No published field, path or error code was removed or retyped without a new version
