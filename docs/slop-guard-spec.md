@@ -99,6 +99,28 @@ Plugin, który na trzech warstwach:
 **Z5. Deterministyczne egzekwowanie, prewencja w promptach.**
 - Skille zawierają tylko reguły, których nie da się tanio wykryć narzędziem, albo te o najwyższej wadze.
 - Wszystko, co da się sprawdzić narzędziem, jest sprawdzane narzędziem.
+- **Przykład po stronie projektu — granica importów w aplikacji Electron.** Powtarzająca się poprawka „renderer nie importuje kodu procesu main" nie trafia do skilla ani do `CLAUDE.md`. Projekt koduje granicę w układzie katalogów (tu przykładowo `src/main/` i `src/renderer/`) i zakazuje krawędzi między nimi regułą analizatora grafu zależności — poniżej w składni dependency-cruiser:
+
+  ```json
+  {
+    "forbidden": [
+      {
+        "name": "renderer-not-to-main",
+        "severity": "error",
+        "from": { "path": "^src/renderer/" },
+        "to": { "path": "^src/main/", "reachable": true }
+      },
+      {
+        "name": "main-not-to-renderer",
+        "severity": "error",
+        "from": { "path": "^src/main/" },
+        "to": { "path": "^src/renderer/", "reachable": true }
+      }
+    ]
+  }
+  ```
+
+  `reachable: true` obejmuje także ścieżki pośrednie (renderer → moduł pośredni → main), których nie wykryje reguła sprawdzająca pojedyncze instrukcje importu. `depcruise --config .dependency-cruiser.json src` zwraca kod wyjścia równy liczbie naruszeń o severity `error` (0, gdy ich nie ma). Plugin tej reguły nie dostarcza: nazwy katalogów należą do projektu, a dependency-cruiser nie wchodzi do macierzy z sekcji 5 ani do `tools/tools.lock.json`. Uruchamia ją bramka projektu (CI, §1.3). Źródło wzorca: sekcja 13.
 
 **Z6. Fail-open dla infrastruktury, fail-closed dla polityk.**
 - Brak narzędzia, timeout albo crash parsera nie blokuje agenta. Hook raportuje `slopguard: tool X unavailable` raz na sesję i przepuszcza.
@@ -2584,6 +2606,7 @@ Do momentu spinowania każdego z powyższych narzędzi bramka Stop przepuszcza z
 - semgrep-rules (licencja) — https://github.com/semgrep/semgrep-rules
 - Betterleaks — https://www.aikido.dev/blog/betterleaks-gitleaks-successor
 - ty (Astral) — https://astral.sh/blog/ty
+- dependency-cruiser (reguły `forbidden`, `reachable`) — https://github.com/sverweij/dependency-cruiser/blob/main/doc/rules-reference.md
 
 **Incydenty i kontekst bezpieczeństwa**
 - Trivy GHSA-69fq-xp46-6x23 / CVE-2026-33634 — https://github.com/aquasecurity/trivy/security/advisories/GHSA-69fq-xp46-6x23
@@ -2602,3 +2625,6 @@ Do momentu spinowania każdego z powyższych narzędzi bramka Stop przepuszcza z
 **Badania o podatnościach w kodzie LLM** (uzasadnienie priorytetów katalogu)
 - Fu i in., „Security Weaknesses of Copilot-Generated Code in GitHub Projects", ACM TOSEM 2025 — arXiv:2310.02059
 - Pearce i in., „Asleep at the Keyboard?", IEEE S&P 2022
+
+**Deterministyczne guardy w pracy z agentami**
+- Lauren Tan, „All Code Is Slop (Except Mine)", AI Engineer, 2026-11-14 — https://www.youtube.com/watch?v=O_zcc6Xl12g (zakaz importów między katalogami procesu main i renderera egzekwowany analizatorem grafu zależności i regułami lintera)

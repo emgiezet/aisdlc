@@ -4,7 +4,10 @@
   {"query": "Is renaming this response field a breaking change?", "should_trigger": true, "note": "evolution table"},
   {"query": "Review this OpenAPI diff before I merge it", "should_trigger": true, "note": "contract review is the second entry point"},
   {"query": "Should this be POST /v1/freezeAccount or something else?", "should_trigger": true, "note": "no verbs in paths"},
+  {"query": "The POST that creates the transfer timed out. Can I just send it again?", "should_trigger": true, "note": "replay with the original key, or confirm that the original operation did not and cannot commit"},
+  {"query": "My transfer POST had no Idempotency-Key and timed out. GET shows unchanged state, but it may still be in flight. Is it safe to retry with a new key?", "should_trigger": true, "note": "an unchanged read is not proof of failure; a new key cannot deduplicate the original unkeyed request"},
   {"query": "Make the user field non-nullable in the schema", "should_trigger": false, "note": "graphql-api-design owns nullability"},
   {"query": "How many tests does this endpoint need?", "should_trigger": false, "note": "dense-testing owns density floors"},
+  {"query": "This test only passes on the second run. Should I wrap it in a retry?", "should_trigger": false, "note": "dense-testing owns flaky tests: never a retry wrapper"},
   {"query": "The handler panics on a nil store pointer", "should_trigger": false, "note": "debugging, not surface design"}
 ]

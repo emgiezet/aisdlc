@@ -69,6 +69,13 @@ path-scoped rule — means a migration task loads migration instructions and not
 Cheaper, and measurably better at following what it did load. See the `task-router` skill for the
 budgets and the diagnosis steps.
 
+Routing only helps for files that load, and where a session starts decides that. Claude Code
+reads `CLAUDE.md` from the start directory and every directory above it. Codex reads one
+`AGENTS.md` per directory from the project root down to the start directory. Neither reads a
+second repository's instruction files by default, and a file that did not load raises no
+error. The `task-router` skill has the table per host and the check to run, recorded with the
+host version because these rules change between releases.
+
 `/sdlc:init` and `/sdlc:update` run the installed plugin's read-only `bin/router-check`. A file
 row needs the named file in the project. An `/sdlc:` command needs that command in the plugin,
 regardless of arguments. The final `Anything else` row uses the root instructions and path-scoped
@@ -321,19 +328,29 @@ failure mode to fear is a confident PR that quietly does the wrong thing.
 
 ## Metrics worth tracking
 
-`aisdlc status` and each task's `result.json` carry the raw numbers.
+`aisdlc status` and each task's `result.json` carry the raw numbers. Read them in four groups
+and never add a number from one group to another: what the agents spent is not what the team
+got. `/sdlc:retro` prints the same four groups.
 
-| Metric | Why it matters | Where |
-|--------|----------------|-------|
-| PRs merged per week | The throughput claim, tested | `gh pr list --label ai-sdlc --state merged` |
-| $ per merged PR | The economics, per task and per model | `.aisdlc/tasks/*/task.json` → `cost_usd` (null for subscription-billed runs) |
-| First-pass QA rate | `PASS` without human intervention — the harness's real score | QA verdicts |
-| `BLOCKED` rate and reasons | Recurring reasons are a spec-format or playbook defect | `BLOCKED.md` files |
-| Haiku pass rate | Independence from the top model | `make harness-eval MODEL=haiku` |
-| Review latency | The bottleneck once generation is cheap | PR open → merge |
+| Group | Metric | Why it matters | Where |
+|-------|--------|----------------|-------|
+| Agent time and cost | $ per merged PR | The economics, per task and per model | `.aisdlc/tasks/*/task.json` → `cost_usd` (null for subscription-billed runs) |
+| Agent time and cost | Agent minutes | Activity, not delivery: it can rise while merged work stays flat | `task.json` → `phase_log[]`, `ended − started` |
+| Human attention | `BLOCKED` rate and reasons | Every stop waits for a person; recurring reasons are a spec-format or playbook defect | `BLOCKED.md` files |
+| Human attention | Retries and PRs labelled `blocked` | Events that needed a person. Minutes of attention are not recorded, so the report prints `n/a` instead of an estimate | `task.json` → `attempts`; PR labels |
+| Human attention | Review latency | The bottleneck once generation is cheap | PR open → merge |
+| Defects and recovery | First-pass QA rate | `PASS` without human intervention — the harness's real score | QA verdicts |
+| Defects and recovery | `GAPS`, review-loop and failed counts; recovered by retry | How often the first attempt was wrong, and whether a retry repaired it | `/sdlc:retro` classes; `task.json` → `attempts` |
+| Defects and recovery | Haiku pass rate | Independence from the top model | `make harness-eval MODEL=haiku` |
+| User effect | PRs merged per week | The throughput claim, tested | `gh pr list --label ai-sdlc --state merged` |
+| User effect | Generated / merged | Work produced against work accepted | `/sdlc:retro` |
 
 Watch the ratio between generated and merged. A rising generated count with a flat merged count
 means the harness is producing work that reviewers reject — noise dressed as throughput.
+
+The last group stops at the merge. The pipeline records nothing about what a merged change did
+for a user, so that judgement stays with a person. A report that shows only the first group
+measures how busy the agents were.
 
 ## Session recording
 
@@ -592,7 +609,7 @@ causes across the entire workflow.
 | `add` or `pull` refuses the `verify` configuration | Missing or empty array, or a blank or non-string entry | Set `verify` in `.aisdlc/config.json` to your project's checks. `/sdlc:update` proposes a missing key but preserves existing values. Neither `--force` nor `--no-pr` bypasses this check. |
 | PRs look fine, reviewers keep finding gaps | Specs describe intent, not observable results | `spec-authoring`: rewrite UCs so a test can read the result |
 | Agents drift into unrelated code | `Out:` scope is thin | Name the adjacent modules explicitly |
-| The same mistake in every task | Harness defect, not a model defect | Fix the playbook or rule; add an eval scenario for it |
+| The same mistake in every task | Harness defect, not a model defect | Hand it to a tool: a `verify` command, a lint rule or an eval assertion, then re-run the same scenarios (`harness-eval`, "From a repeated failure to a check"). An instruction line only when no tool can see it |
 | Green suite, low trust | Density floors not applied, or tests assert on mocks | `dense-testing` |
 | Only works on the top model | Instructions rely on inference | `harness-eval`: commands over intentions, examples over descriptions |
 | Cost per PR climbing | Specs too large, or a model tier the work does not need | Split specs; `harness-eval`: compare models on the same scenarios before tuning |
@@ -673,6 +690,9 @@ Where `model_roles` is configured, `close-fixed`, `merge-buddy` and `changelog` 
 is the Codex entry point: it points Codex agents at the same three-tier instruction hierarchy
 (`CLAUDE.md` → task playbook → path-scoped rules) and lists the Codex command for each
 workflow step.
+With both files in place Claude Code reads `CLAUDE.md` and, by default, skips `AGENTS.md`;
+Codex loads `AGENTS.md` and reaches `CLAUDE.md` only by following it. Neither host reports a
+file it skipped: check what a session loaded with the `task-router` skill.
 
 ## Credentials for the queue runner
 

@@ -348,12 +348,12 @@ Installable on their own with `npx skills add emgiezet/aisdlc --skill <name>`.
 |---|---|
 | `spec-authoring` | The spec format: fixed sections plus a table of atomic, observably-testable criteria with stable ids. Sizing, anti-patterns, readiness checklist. |
 | `dense-testing` | Density floors per changed symbol, `UC-<n>` ids in test names, assert-on-observable-behaviour, the non-negotiables the guard hook enforces. |
-| `task-router` | The three-tier instruction hierarchy — router, task-scoped playbooks, path-scoped rules — with line budgets and how to diagnose a router that loads the wrong file. |
+| `task-router` | The three-tier instruction hierarchy — router, task-scoped playbooks, path-scoped rules — with line budgets, how to diagnose a router that loads the wrong file, and how to check what a session started in a subdirectory or with a second repository actually loaded. |
 | `code-review` | Severity scale, the verdict rule, the review checklist, the five lenses of a specification review. |
 | `architecture-review` | Availability tiers 99.5 → 99.999 with the downtime, topology, deploy strategy and RPO/RTO each forces; dependency-chain arithmetic; traffic-profile rules; the `Non-functional targets` block. |
 | `pipeline-contracts` | The vocabulary every command shares: descriptors and their operations, chain markers, verdict tokens, the claim lock, pipeline labels, the bugfix approval rule. |
 | `discovery` | Brief and product-brief formats, evidence tags that never upgrade, the Definition of Ready. |
-| `harness-eval` | Measuring the harness on a cheap model, and a table from each failure symptom to the instruction file that caused it. |
+| `harness-eval` | Measuring the harness on a cheap model, a table from each failure symptom to the instruction file that caused it, and the path from a repeated failure to a check a tool runs. |
 | `rest-api-design` | Resource naming, status-code selection, one error envelope per API, bounded pagination, idempotency, and the breaking-change table for an HTTP surface. |
 | `graphql-api-design` | Nullability as a contract, mutation input/payload shape, Relay connections, the N+1 rule, where a domain error belongs, and the breaking-change table for a schema. |
 | `security-review` | The reviewer's lens for security findings: trust boundaries, ten review lenses covering authentication through supply-chain, evidence rules for what counts as a finding, and the auth-change checklist. |

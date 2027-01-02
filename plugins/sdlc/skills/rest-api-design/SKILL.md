@@ -4,8 +4,8 @@ description: >
   The design rules for an HTTP/REST surface an agent can follow unattended — resource naming,
   status-code selection, one error envelope per API, bounded pagination, idempotency, and what
   counts as a breaking change. Use when adding or changing an HTTP endpoint, reviewing an
-  OpenAPI or contract diff, deciding a status code or a URL shape, or judging whether an API
-  change is safe to ship.
+  OpenAPI or contract diff, deciding a status code or a URL shape, deciding whether a timed-out
+  request may be repeated, or judging whether an API change is safe to ship.
 ---
 
 # REST API Design
@@ -92,16 +92,24 @@ breaking change.
 
 ## Idempotency and side effects
 
-| Method | Safe | Idempotent |
-|---|---|---|
-| `GET`, `HEAD` | yes | yes |
-| `PUT`, `DELETE` | no | yes |
-| `POST`, `PATCH` | no | no |
+| Method | Safe | Idempotent | After a timeout |
+|---|---|---|---|
+| `GET`, `HEAD` | yes | yes | repeat as sent |
+| `PUT`, `DELETE` | no | yes | repeat as sent; a `404` to the repeated `DELETE` means the resource is already gone |
+| `POST`, `PATCH` | no | no | replay under the API's deduplication contract with the original request's `Idempotency-Key`; otherwise reconcile that operation |
 
 A `GET` that mutates state is a defect, not an optimisation — caches, prefetchers and retries all
 assume otherwise. A `POST` that moves money, provisions a resource or sends a message accepts an
 `Idempotency-Key` header, stores the key with the result, and returns the original response on
 replay instead of acting twice.
+
+A timeout is an unknown outcome, not a failure: the server may have applied the request and lost
+only the response. Replay only with the same `Idempotency-Key` sent on the original request,
+under the API's deduplication contract; adding a key only on the retry cannot deduplicate it.
+Without that protection, use an authoritative status check correlated to the original operation.
+Confirmed success: stop. Retry only after it confirms the original operation was not applied and
+cannot still commit. A state change counts as success only if correlated to that operation;
+unchanged state can hide an in-flight request. Pending, unreadable or uncertain: stop and report.
 
 ## Evolution
 
@@ -136,4 +144,5 @@ on the old operation and `deprecated: true` in the contract.
 - [ ] Collection is paginated, bounded, `400` above the maximum, empty page is `200 []`
 - [ ] Sort and filter fields come from a closed allow-list
 - [ ] Mutating verb is not `GET`; a money-moving `POST` takes an `Idempotency-Key`
+- [ ] Timeout recovery reuses the original key or confirms the original operation did not and cannot commit
 - [ ] No published field, path or error code was removed or retyped without a new version
